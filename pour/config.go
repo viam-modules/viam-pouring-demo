@@ -2,6 +2,7 @@ package pour
 
 import (
 	"fmt"
+	"time"
 
 	"go.viam.com/rdk/components/arm"
 	"go.viam.com/rdk/components/camera"
@@ -54,8 +55,8 @@ type Config struct {
 	GlassPourCam             string  `json:"glass_pour_cam"`
 	GlassPourMotionThreshold float64 `json:"glass_pour_motion_threshold"`
 
-	// CroppedCupCamera is the SAM2 merged-cup camera. FindCups still validates
-	// returned clouds against cup_height/cup_width (and good_delta tolerance).
+	// CroppedCupCamera is the SAM3 merged-cup camera. FindCups logs returned
+	// clouds against cup_height/cup_width but does not gate on them.
 	CroppedCupCamera string `json:"cropped_cup_camera"`
 
 	Positions map[string]ConfigStatePostions
@@ -77,7 +78,22 @@ type Config struct {
 	PourGlassFindService string `json:"pour_glass_find_service"`
 	GlassFullnessService string `json:"glass_fullness_service"`
 
-	Loop                    bool `json:"loop"`
+	// Loop is the old name for AutoPickup and behaves the same way.
+	Loop bool `json:"loop"`
+	// AutoPickup starts the cart in auto pickup mode: it watches the cup camera
+	// and, once the samples agree on a glass, picks it up, pours and puts it back
+	// with no button press. It can also be toggled with the "auto-pickup" command.
+	AutoPickup bool `json:"auto_pickup"`
+
+	// PickupSamples is how many cup-camera samples are taken before a pickup
+	// (default 5). If they disagree, the same number again is taken.
+	PickupSamples int `json:"pickup_samples"`
+	// PickupMaxDeviationMM is how far (XY, mm) a sample may sit from the median
+	// pickup point and still count as agreeing (default 10).
+	PickupMaxDeviationMM float64 `json:"pickup_max_deviation_mm"`
+	// PickupSampleIntervalMS is the pause between samples (default 100).
+	PickupSampleIntervalMS int `json:"pickup_sample_interval_ms"`
+
 	UseGlassFullnessMLModel bool `json:"use_glass_fullness_model"`
 }
 
@@ -148,6 +164,31 @@ func (c *Config) cupWidth() float64 {
 		return c.CupWidth
 	}
 	return c.CupHeight * .6
+}
+
+func (c *Config) autoPickup() bool {
+	return c.AutoPickup || c.Loop
+}
+
+func (c *Config) pickupSamples() int {
+	if c.PickupSamples > 0 {
+		return c.PickupSamples
+	}
+	return defaultPickupSamples
+}
+
+func (c *Config) pickupMaxDeviationMM() float64 {
+	if c.PickupMaxDeviationMM > 0 {
+		return c.PickupMaxDeviationMM
+	}
+	return defaultPickupMaxDeviationMM
+}
+
+func (c *Config) pickupSampleInterval() time.Duration {
+	if c.PickupSampleIntervalMS > 0 {
+		return time.Duration(c.PickupSampleIntervalMS) * time.Millisecond
+	}
+	return defaultPickupSampleIntervalMS * time.Millisecond
 }
 
 func (c *Config) glassPourMotionThreshold() float64 {

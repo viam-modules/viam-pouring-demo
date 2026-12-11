@@ -139,15 +139,7 @@ func NewVinoCart(ctx context.Context, conf *Config, c *Pour1Components, client r
 
 	vc.pourExtraFrames = []*referenceframe.LinkInFrame{vc.bottleTop}
 
-	if conf.Loop {
-		vc.status = "starting"
-		vc.loopWaitGroup.Add(1)
-		cancelCtx, cancel := context.WithCancel(context.Background())
-		vc.loopCancel = cancel
-		go vc.run(cancelCtx)
-	} else {
-		vc.status = "manual mode"
-	}
+	vc.status = "manual mode"
 
 	realFS, err := fs.Sub(vinowebStaticFS, "vinoweb/dist")
 	if err != nil {
@@ -165,6 +157,14 @@ func NewVinoCart(ctx context.Context, conf *Config, c *Pour1Components, client r
 			vc.logger.Errorf("web server on %s stopped: %v", vc.server.Addr, err)
 		}
 	}()
+
+	// Started last so a failed construction never leaves the loop running.
+	if conf.autoPickup() {
+		vc.status = "starting"
+		if err := vc.StartAutoPickup(); err != nil {
+			return nil, err
+		}
+	}
 
 	return vc, nil
 }
@@ -185,8 +185,9 @@ type VinoCart struct {
 	cupTop          *referenceframe.LinkInFrame
 	pourExtraFrames []*referenceframe.LinkInFrame
 
-	loopCancel    context.CancelFunc
-	loopWaitGroup sync.WaitGroup
+	autoLock sync.Mutex
+	auto     *autoRun // non-nil while auto pickup is running
+	manual   int      // manual DoCommands in progress
 
 	statusLock sync.Mutex
 	status     string
@@ -203,10 +204,7 @@ func (vc *VinoCart) Name() resource.Name {
 }
 
 func (vc *VinoCart) Close(ctx context.Context) error {
-	if vc.loopCancel != nil {
-		vc.loopCancel()
-		vc.loopWaitGroup.Wait()
-	}
+	vc.killAutoPickup()
 
 	var viamClientErr error
 	if vc.viamClient != nil {
@@ -217,20 +215,60 @@ func (vc *VinoCart) Close(ctx context.Context) error {
 }
 
 func (vc *VinoCart) Status(ctx context.Context) (map[string]interface{}, error) {
-	return map[string]interface{}{"status": vc.getStatus()}, nil
+	return vc.statusMap(), nil
+}
+
+func (vc *VinoCart) statusMap() map[string]interface{} {
+	return map[string]interface{}{"status": vc.getStatus(), "auto_pickup": vc.autoPickupRunning()}
 }
 
 func (vc *VinoCart) DoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {
 	if cmd["status"] == true {
-		return map[string]interface{}{"status": vc.getStatus()}, nil
+		return vc.statusMap(), nil
 	}
 
 	if cmd["stop"] == true {
+		// Stop also turns auto pickup off so the arms don't start again by themselves.
+		vc.StopAutoPickup()
 		return nil, multierr.Combine(vc.c.Arm.Stop(ctx, nil), vc.c.BottleArm.Stop(ctx, nil))
 	}
 
-	if vc.loopCancel != nil {
-		return nil, fmt.Errorf("in loop mode, can't do anything but get status")
+	if on, ok := cmd["auto-pickup"].(bool); ok {
+		if on {
+			if err := vc.StartAutoPickup(); err != nil {
+				return nil, err
+			}
+		} else {
+			// Exits once idle: a glass already picked up is still poured and put back.
+			vc.StopAutoPickup()
+		}
+		return vc.statusMap(), nil
+	}
+
+	// Claims the arms for this command; fails while auto pickup is running.
+	release, err := vc.beginManualCommand()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	if cmd["locate-cup"] == true {
+		// Samples the cup camera without moving, to check or tune pickup sampling.
+		t, err := vc.LocateCup(ctx)
+		if err != nil {
+			return nil, err
+		}
+		c := t.Consensus
+		return map[string]interface{}{
+			"x":                c.Center.X,
+			"y":                c.Center.Y,
+			"z":                c.Center.Z,
+			"samples":          c.Total,
+			"detected":         c.Detected,
+			"inliers":          len(c.Inliers),
+			"spread_mm":        c.Spread,
+			"inlier_spread_mm": c.InlierSpread,
+		}, nil
 	}
 
 	defer func() {
@@ -302,17 +340,6 @@ func (vc *VinoCart) DoCommand(ctx context.Context, cmd map[string]interface{}) (
 	return nil, fmt.Errorf("need a command")
 }
 
-func (vc *VinoCart) run(ctx context.Context) {
-	defer vc.loopWaitGroup.Done()
-	for ctx.Err() == nil {
-		vc.setStatus("standby")
-		err := vc.WaitForCupAndGo(ctx)
-		if err != nil {
-			vc.logger.Errorf("go error in run: %v", err)
-		}
-	}
-}
-
 func (vc *VinoCart) getStatus() string {
 	vc.statusLock.Lock()
 	defer vc.statusLock.Unlock()
@@ -324,39 +351,6 @@ func (vc *VinoCart) setStatus(s string) {
 	vc.statusLock.Lock()
 	defer vc.statusLock.Unlock()
 	vc.status = s
-}
-
-func (vc *VinoCart) WaitForCupAndGo(ctx context.Context) error {
-	for {
-		err := vc.FullDemo(ctx)
-		if err == nil {
-			break
-		}
-		if err != errNoObjects {
-			return err
-		}
-		vc.logger.Infof("got %v, looping", err)
-	}
-
-	vc.setStatus("waiting")
-
-	// need to wait till the area is clear
-	vc.logger.Infof("waiting for area to be clear")
-
-	for {
-		objects, err := vc.FindCups(ctx)
-		if err != nil {
-			return err
-		}
-
-		vc.logger.Infof("num objects while waiting: %v", len(objects))
-		for _, o := range objects {
-			vc.logger.Infof("\t objects: %v", o)
-		}
-		if len(objects) == 0 {
-			return nil
-		}
-	}
 }
 
 func (vc *VinoCart) FullDemo(ctx context.Context) error {
@@ -610,36 +604,28 @@ func (vc *VinoCart) Touch(ctx context.Context) error {
 		return err
 	}
 
-	start := time.Now()
-	objects, err := vc.FindCups(ctx)
+	// Several samples, not one: the pickup point is the median of the samples
+	// that agree (see LocateCup).
+	target, err := vc.LocateCup(ctx)
 	if err != nil {
 		return err
 	}
 
-	vc.logger.Infof("num objects: %v in %v", len(objects), time.Since(start))
-	for _, o := range objects {
-		vc.logger.Infof("\t objects: %v", o)
-	}
+	return vc.pickUpCup(ctx, target)
+}
 
-	if len(objects) == 0 {
-		return errNoObjects
-	}
-
-	if len(objects) > 1 {
-		return fmt.Errorf("too many objects %d", len(objects))
-	}
-
+// pickUpCup approaches and grabs the cup at target. The arms must already be
+// parked out of the way (Reset).
+func (vc *VinoCart) pickUpCup(ctx context.Context, target *cupTarget) error {
 	vc.setStatus("picking")
-
-	obj := objects[0]
+	vc.logger.Infof("picking cup at (%0.1f, %0.1f): %v", target.Center.X, target.Center.Y, target.Consensus)
 
 	// -- setup world frame
 
 	obstacles := []*referenceframe.GeometriesInFrame{}
-	// Set a label on the cup geometry to avoid "unnamedWorldStateGeometry" collisions
-	obj.Geometry.SetLabel("cup")
-	obstacles = append(obstacles, referenceframe.NewGeometriesInFrame("world", []spatialmath.Geometry{obj.Geometry}))
-	vc.logger.Infof("add cup as obstacle %v", obj.Geometry)
+	// The cup geometry is labeled "cup" to avoid "unnamedWorldStateGeometry" collisions.
+	obstacles = append(obstacles, referenceframe.NewGeometriesInFrame("world", []spatialmath.Geometry{target.Obj.Geometry}))
+	vc.logger.Infof("add cup as obstacle %v", target.Obj.Geometry)
 
 	worldState, err := referenceframe.NewWorldState(obstacles, nil)
 	if err != nil {
@@ -663,7 +649,7 @@ func (vc *VinoCart) Touch(ctx context.Context) error {
 	approaches := []*referenceframe.PoseInFrame{}
 
 	for _, tryO := range choices {
-		goToPose := vc.getApproachPoint(obj, 100, tryO)
+		goToPose := vc.getApproachPoint(target.Center, 100, tryO)
 		approaches = append(approaches, goToPose)
 		vc.logger.Infof("trying to move to %v", goToPose.Pose())
 
@@ -692,7 +678,7 @@ func (vc *VinoCart) Touch(ctx context.Context) error {
 
 	if vc.conf.Handoff && err != nil {
 
-		err2 := vc.handoffCupBottleToCupArm(ctx, worldState, approaches, choices, obj)
+		err2 := vc.handoffCupBottleToCupArm(ctx, approaches, choices, target, worldState)
 		if err2 == nil {
 			return nil
 		}
@@ -710,7 +696,7 @@ func (vc *VinoCart) Touch(ctx context.Context) error {
 		return err
 	}
 
-	goToPose := vc.getApproachPoint(obj, gripperToCupCenterHack, o)
+	goToPose := vc.getApproachPoint(target.Center, gripperToCupCenterHack, o)
 	vc.logger.Infof("going to move to %v", goToPose)
 
 	err = moveWithLinearConstraint(ctx, vc.c.Motion, vc.c.Gripper.Name(), goToPose, "touch-pickup")
@@ -721,7 +707,13 @@ func (vc *VinoCart) Touch(ctx context.Context) error {
 	return vc.GrabCup(ctx)
 }
 
-func (vc *VinoCart) handoffCupBottleToCupArm(ctx context.Context, worldState *referenceframe.WorldState, approaches []*referenceframe.PoseInFrame, choices []*spatialmath.OrientationVectorDegrees, obj *viz.Object) error {
+func (vc *VinoCart) handoffCupBottleToCupArm(
+	ctx context.Context,
+	approaches []*referenceframe.PoseInFrame,
+	choices []*spatialmath.OrientationVectorDegrees,
+	target *cupTarget,
+	worldState *referenceframe.WorldState,
+) error {
 	for idx, goToPose := range approaches {
 		vc.logger.Infof("trying to move (2) to %v", goToPose.Pose())
 
@@ -741,7 +733,7 @@ func (vc *VinoCart) handoffCupBottleToCupArm(ctx context.Context, worldState *re
 
 		// we found a path!
 
-		goToPose = vc.getApproachPoint(obj, gripperToCupCenterHack, choices[idx])
+		goToPose = vc.getApproachPoint(target.Center, gripperToCupCenterHack, choices[idx])
 		vc.logger.Infof("going to move (2) to %v", goToPose)
 
 		err = moveWithLinearConstraint(ctx, vc.c.Motion, vc.c.BottleGripper.Name(), goToPose, "handoff-pickup")
@@ -758,7 +750,7 @@ func (vc *VinoCart) handoffCupBottleToCupArm(ctx context.Context, worldState *re
 		}
 
 		// move to known spot
-		goToPose = vc.getApproachPoint(obj, 150, choices[idx])
+		goToPose = vc.getApproachPoint(target.Center, 150, choices[idx])
 		err = moveWithLinearConstraint(ctx, vc.c.Motion, vc.c.BottleGripper.Name(), goToPose, "handoff-lift")
 		if err != nil {
 			return err
@@ -771,7 +763,7 @@ func (vc *VinoCart) handoffCupBottleToCupArm(ctx context.Context, worldState *re
 		}
 
 		// backup
-		goToPose = vc.getApproachPoint(obj, 250, choices[idx])
+		goToPose = vc.getApproachPoint(target.Center, 250, choices[idx])
 		err = moveWithLinearConstraint(ctx, vc.c.Motion, vc.c.BottleGripper.Name(), goToPose, "handoff-backup")
 		if err != nil {
 			return err
@@ -782,10 +774,9 @@ func (vc *VinoCart) handoffCupBottleToCupArm(ctx context.Context, worldState *re
 	return fmt.Errorf("no path for handoff")
 }
 
-func (vc *VinoCart) getApproachPoint(obj *viz.Object, deltaLinear float64, o *spatialmath.OrientationVectorDegrees) *referenceframe.PoseInFrame {
-	md := obj.MetaData()
-	c := md.Center()
-
+// getApproachPoint is deltaLinear mm back from the cup center c along o, at
+// cup grip height.
+func (vc *VinoCart) getApproachPoint(c r3.Vector, deltaLinear float64, o *spatialmath.OrientationVectorDegrees) *referenceframe.PoseInFrame {
 	p := touch.GetApproachPoint(c, deltaLinear, o)
 	p.Z = vc.conf.CupHeight - vc.conf.cupGripHeightOffset()
 
@@ -1558,7 +1549,8 @@ func moveWithLinearConstraint(ctx context.Context, m motion.Service, n resource.
 	return err
 }
 
-// FindCups reads the SAM2 merged cup cloud for pickup.
+// FindCups reads one sample of the SAM3 merged cup cloud. Pickup uses
+// LocateCup, which takes several samples.
 // Dim validation is logged (and labeled on the cup-detection service for the UI)
 // but does not gate pickup: a tuned/partial cloud should still be graspable.
 func (vc *VinoCart) FindCups(ctx context.Context) ([]*viz.Object, error) {

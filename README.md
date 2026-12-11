@@ -33,6 +33,29 @@ The following attributes must be specified:
 | `delta_y_neg`              | float64 | **Required** | A skew parameter used to adjust the postions of cups when translating from pixel space into the world. |
 | `cpu_threads`              | int     | Optional     | Number of threads to use for motion planning. Half the availible threads will be used if unsupplied.
 
+## Cup pickup sampling and auto pickup
+
+Before every pickup the cart samples the SAM3 merged-cup camera several times instead of trusting a single frame:
+
+1. It takes `pickup_samples` samples (default 5), `pickup_sample_interval_ms` apart (default 100).
+2. If every sample sees the glass and every sample's center is within `pickup_max_deviation_mm` (default 10) of the median in X/Y, it picks up at the median.
+3. Otherwise it takes the same number of samples again, drops the samples that are more than `pickup_max_deviation_mm` from the median, and picks up at the median of the rest, as long as at least 70% of all samples agree.
+4. If half or more of the samples see no glass, there is no glass. If the samples still don't agree, it does not pick up (`cup position unstable`).
+
+Only X/Y is used for the pickup point; the grip height comes from `cup_height` and `cup_grip_height_offset`.
+
+**Auto pickup** picks up the glass as soon as the samples agree on one, with no button press: it pours, puts the glass back, waits for it to be taken away, and starts watching again. Turn it on with `"auto_pickup": true` in the config (the old `"loop": true` does the same), or at runtime with DoCommand:
+
+| Command | Effect |
+| --- | --- |
+| `{"auto-pickup": true}` | Start auto pickup. |
+| `{"auto-pickup": false}` | Stop auto pickup once it is idle; a glass already picked up is still poured and put back. |
+| `{"stop": true}` | Stop both arms and turn auto pickup off. |
+| `{"status": true}` | Returns `status` and `auto_pickup`. |
+| `{"locate-cup": true}` | Sample the cup without moving and return the pickup point, sample counts and spread. Useful for tuning `pickup_max_deviation_mm`. |
+
+While auto pickup is running, every other command is refused.
+
 ## Wine cart kiosk setup
 
 When this module is first installed or updated on a machine, Viam runs `first_run.sh` once per unpacked module directory. A hot reload unpacks a new directory, so the script runs again. It does not restart `systemd-logind` or an already-running GDM; restarting logind kills the graphical session. On Linux the script:

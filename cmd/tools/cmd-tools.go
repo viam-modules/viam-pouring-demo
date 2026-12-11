@@ -134,6 +134,13 @@ func realMain() error {
 		return vc.FullDemo(ctx)
 	case "full-demo-wait":
 		return vc.WaitForCupAndGo(ctx)
+	case "locate-cup":
+		t, err := vc.LocateCup(ctx)
+		if err != nil {
+			return err
+		}
+		logger.Infof("cup at (%0.1f, %0.1f): %v", t.Center.X, t.Center.Y, t.Consensus)
+		return nil
 	case "find-cups":
 		cups, err := vc.FindCups(ctx)
 		if err != nil {
