@@ -1,0 +1,192 @@
+package pour
+
+import (
+	"fmt"
+	"math"
+	"sort"
+
+	"github.com/golang/geo/r3"
+)
+
+// Cup-pickup sampling defaults. The SAM3 merged-cup cloud jitters from frame to
+// frame (segmentation edges, depth noise, a hand still in view while the glass
+// is placed), so the pickup point comes from several samples, not one.
+const (
+	defaultPickupSamples          = 5
+	defaultPickupMaxDeviationMM   = 10.0
+	defaultPickupSampleIntervalMS = 100
+
+	// pickupMinInlierFraction is the share of all samples (empty ones included)
+	// that must agree on the cup position after the extra batch.
+	pickupMinInlierFraction = 0.7
+)
+
+// cupObservation is one sample of the cup camera: whether a cup cloud came
+// back, and if so the center of its bounding box in the world frame (mm).
+type cupObservation struct {
+	Detected bool
+	Center   r3.Vector
+}
+
+type cupVerdict int
+
+const (
+	// cupStable: the samples agree; Center is safe to pick from.
+	cupStable cupVerdict = iota
+	// cupNeedMore: the first batch disagreed; take another batch.
+	cupNeedMore
+	// cupAbsent: most samples saw no cup.
+	cupAbsent
+	// cupUnstable: even with the extra batch the samples do not agree.
+	cupUnstable
+)
+
+func (v cupVerdict) String() string {
+	switch v {
+	case cupStable:
+		return "stable"
+	case cupNeedMore:
+		return "need-more"
+	case cupAbsent:
+		return "absent"
+	case cupUnstable:
+		return "unstable"
+	default:
+		return fmt.Sprintf("cupVerdict(%d)", int(v))
+	}
+}
+
+// cupConsensus summarizes a set of cup observations.
+type cupConsensus struct {
+	Verdict cupVerdict
+
+	// Center is the per-axis median of the inlier centers. Only X and Y drive
+	// the pickup; Z is replaced by the configured cup height.
+	Center r3.Vector
+
+	Total    int
+	Detected int
+	// Inliers indexes the observations within MaxDeviation (XY) of Center.
+	Inliers []int
+
+	// Spread is the largest XY distance of any detected sample from the median
+	// of all detected samples, before outliers are dropped.
+	Spread float64
+	// InlierSpread is the largest XY distance of an inlier from Center.
+	InlierSpread float64
+
+	MaxDeviation float64
+}
+
+func (c cupConsensus) String() string {
+	return fmt.Sprintf("%v: center=(%0.1f, %0.1f, %0.1f) detected=%d/%d inliers=%d spread=%0.1fmm inlier_spread=%0.1fmm max_dev=%0.1fmm",
+		c.Verdict, c.Center.X, c.Center.Y, c.Center.Z, c.Detected, c.Total, len(c.Inliers),
+		c.Spread, c.InlierSpread, c.MaxDeviation)
+}
+
+// judgeCupSamples decides whether a set of cup observations is good enough to
+// pick from.
+//
+// With final=false (the first batch) every sample must see the cup and every
+// sample must be within maxDeviation of the median in XY; otherwise the caller
+// should take another batch (cupNeedMore). With final=true (first and extra
+// batch together) outliers are dropped, and the inliers must make up at least
+// pickupMinInlierFraction of all samples. In both cases, if half or more of the
+// samples are empty the cup is reported absent.
+func judgeCupSamples(obs []cupObservation, maxDeviation float64, final bool) cupConsensus {
+	res := cupConsensus{Total: len(obs), MaxDeviation: maxDeviation}
+
+	detected := make([]int, 0, len(obs))
+	for i, o := range obs {
+		if o.Detected {
+			detected = append(detected, i)
+		}
+	}
+	res.Detected = len(detected)
+
+	if len(obs) == 0 || res.Detected*2 <= res.Total {
+		res.Verdict = cupAbsent
+		return res
+	}
+
+	median := medianCenter(obs, detected)
+	res.Spread = maxXYDistance(obs, detected, median)
+
+	inliers := withinXY(obs, detected, median, maxDeviation)
+	// Re-center on the inliers alone so a far outlier cannot drag the median,
+	// then re-select against the new center.
+	if len(inliers) > 0 {
+		median = medianCenter(obs, inliers)
+		inliers = withinXY(obs, detected, median, maxDeviation)
+	}
+	res.Inliers = inliers
+	if len(inliers) > 0 {
+		res.Center = medianCenter(obs, inliers)
+		res.InlierSpread = maxXYDistance(obs, inliers, res.Center)
+	}
+
+	allAgree := res.Detected == res.Total &&
+		len(inliers) == res.Detected &&
+		res.InlierSpread <= maxDeviation
+
+	switch {
+	case allAgree:
+		res.Verdict = cupStable
+	case !final:
+		res.Verdict = cupNeedMore
+	case float64(len(inliers)) >= math.Ceil(pickupMinInlierFraction*float64(res.Total)) &&
+		res.InlierSpread <= maxDeviation:
+		res.Verdict = cupStable
+	default:
+		res.Verdict = cupUnstable
+	}
+	return res
+}
+
+func xyDistance(a, b r3.Vector) float64 {
+	return math.Hypot(a.X-b.X, a.Y-b.Y)
+}
+
+func withinXY(obs []cupObservation, idxs []int, center r3.Vector, maxDeviation float64) []int {
+	out := []int{}
+	for _, i := range idxs {
+		if xyDistance(obs[i].Center, center) <= maxDeviation {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func maxXYDistance(obs []cupObservation, idxs []int, center r3.Vector) float64 {
+	m := 0.0
+	for _, i := range idxs {
+		m = math.Max(m, xyDistance(obs[i].Center, center))
+	}
+	return m
+}
+
+// medianCenter returns the per-axis median of the centers at idxs.
+func medianCenter(obs []cupObservation, idxs []int) r3.Vector {
+	xs := make([]float64, 0, len(idxs))
+	ys := make([]float64, 0, len(idxs))
+	zs := make([]float64, 0, len(idxs))
+	for _, i := range idxs {
+		xs = append(xs, obs[i].Center.X)
+		ys = append(ys, obs[i].Center.Y)
+		zs = append(zs, obs[i].Center.Z)
+	}
+	return r3.Vector{X: median(xs), Y: median(ys), Z: median(zs)}
+}
+
+func median(v []float64) float64 {
+	if len(v) == 0 {
+		return 0
+	}
+	s := append([]float64(nil), v...)
+	sort.Float64s(s)
+	n := len(s)
+	if n%2 == 1 {
+		return s[n/2]
+	}
+	return (s[n/2-1] + s[n/2]) / 2
+}
