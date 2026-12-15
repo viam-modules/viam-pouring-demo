@@ -56,6 +56,20 @@ jobs:
           go mod tidy
           git diff --exit-code -- go.mod go.sum
 
+  first-run:
+    name: First-run script
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: shellcheck
+        run: shellcheck -x first_run.sh tests/first_run_test.sh
+
+      - name: Test
+        run: bash tests/first_run_test.sh
+
   test:
     name: Test
     runs-on: ubuntu-24.04
