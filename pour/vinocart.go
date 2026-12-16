@@ -1561,6 +1561,9 @@ func moveWithLinearConstraint(ctx context.Context, m motion.Service, n resource.
 func (vc *VinoCart) FindCups(ctx context.Context) ([]*viz.Object, error) {
 	cloud, err := vc.c.CroppedCupCamera.NextPointCloud(ctx, nil)
 	if err != nil {
+		if isNoCupError(err) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	if cloud == nil || cloud.Size() == 0 {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 
 	"github.com/golang/geo/r3"
 )
@@ -189,4 +190,13 @@ func median(v []float64) float64 {
 		return s[n/2]
 	}
 	return (s[n/2-1] + s[n/2]) / 2
+}
+
+// isNoCupError reports whether err is the SAM3 merged-cup camera saying it
+// found no cup. When a segmenter finds nothing the camera returns an error
+// ("vision service ...: got 0 matching object(s), need at least 1") instead of
+// an empty cloud; it crosses a module boundary as a plain RPC error, so the
+// message is all there is to match on.
+func isNoCupError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "got 0 matching object")
 }

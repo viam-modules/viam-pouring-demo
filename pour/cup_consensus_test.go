@@ -1,6 +1,7 @@
 package pour
 
 import (
+	"errors"
 	"math"
 	"testing"
 
@@ -145,5 +146,18 @@ func TestJudgeCupSamplesThreeSampleBatches(t *testing.T) {
 	obs = []cupObservation{seen(500, 100), seen(540, 100), seen(501, 99), seen(460, 100), seen(499, 100), seen(500, 101)}
 	if res := judgeCupSamples(obs, 10, true); res.Verdict != cupUnstable {
 		t.Fatalf("4 of 6: verdict = %v, want unstable (%v)", res.Verdict, res)
+	}
+}
+
+func TestIsNoCupError(t *testing.T) {
+	if isNoCupError(nil) {
+		t.Fatal("nil is not a no-cup error")
+	}
+	segErr := errors.New("rpc error: code = Unknown desc = vision service rdk:service:vision/sam3-segmenter-left: got 0 matching object(s), need at least 1")
+	if !isNoCupError(segErr) {
+		t.Fatal("segmenter 'got 0 matching object(s)' should mean no cup")
+	}
+	if isNoCupError(errors.New("rpc error: code = Unavailable desc = connection refused")) {
+		t.Fatal("a connection error is not a no-cup error")
 	}
 }
