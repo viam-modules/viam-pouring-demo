@@ -69,12 +69,40 @@ func TestHoleSpotFromTag(t *testing.T) {
 		t.Fatal(sp, wantX, wantY)
 	}
 
-	// A slightly tilted tag doesn't move the floor height.
-	obs.R = [3][3]float64{{1, 0, 0}, {0, -math.Cos(0.05), math.Sin(0.05)}, {0, -math.Sin(0.05), -math.Cos(0.05)}}
+	// A tilted reading (10 deg about the tag's x axis) doesn't move the holes
+	// or the floor height: only the heading is used.
+	tilt := 10 * math.Pi / 180
+	obs.R = [3][3]float64{{1, 0, 0}, {0, -math.Cos(tilt), math.Sin(tilt)}, {0, -math.Sin(tilt), -math.Cos(tilt)}}
 	sp, _ = cfg.HoleSpot(obs, 1)
-	if !near(sp.Base.Z, 0) {
+	if !near(sp.Base.X, -357.15) || !near(sp.Base.Y, 316.675) || !near(sp.Base.Z, 0) {
 		t.Fatal(sp)
 	}
+
+	// vino1's real reading of tag 0 (world frame, 2026-12-16): tilted about
+	// 10 deg. The holes should still be 88 mm from the tag in a square
+	// pattern 114.3 x 133.35 mm.
+	obs = TileObservation{TagID: 0, Pos: Point{-393.521, -50.177, -115.697}, R: [3][3]float64{
+		{0.0847, -0.9963, -0.0089},
+		{-0.9815, -0.0820, -0.1733},
+		{0.1720, 0.0234, -0.9848},
+	}}
+	if _, err := cfg.CombineSamples(0, samples(5, obs.Pos, obs.R), time.Now()); err != nil {
+		t.Fatal("vino1's reading should pass the default checks:", err)
+	}
+	h1, _ := cfg.HoleSpot(obs, 1)
+	h2, _ := cfg.HoleSpot(obs, 2)
+	h3, _ := cfg.HoleSpot(obs, 3)
+	if d := math.Hypot(h2.Base.X-h1.Base.X, h2.Base.Y-h1.Base.Y); math.Abs(d-114.3) > 1e-6 {
+		t.Fatal("columns", d)
+	}
+	if d := math.Hypot(h3.Base.X-h1.Base.X, h3.Base.Y-h1.Base.Y); math.Abs(d-133.35) > 1e-6 {
+		t.Fatal("rows", d)
+	}
+	if !near(h1.Base.Z, -115.697-165.1) {
+		t.Fatal(h1)
+	}
+	t.Logf("vino1 holes: T0-1 (%.1f, %.1f) T0-2 (%.1f, %.1f) T0-3 (%.1f, %.1f) base z %.1f",
+		h1.Base.X, h1.Base.Y, h2.Base.X, h2.Base.Y, h3.Base.X, h3.Base.Y, h1.Base.Z)
 }
 
 func samples(n int, pos Point, r [3][3]float64) []TagSample {

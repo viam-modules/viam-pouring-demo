@@ -48,7 +48,7 @@ A topless fridge stands behind the cart. The cover is laser-cut MDF tiles (9 × 
 Hole positions are never configured. Before a fridge move that involves a tile, while the gripper is still empty:
 
 1. The arm moves (planned) to the tile's `observe_pose`, where the arm camera sees the tag.
-2. The tag pose tracker reads the tag `tag_samples` times (default 5). Each reading is transformed into the world frame. A reading counts only if the tag lies flat (normal within `max_tag_tilt_deg` of straight down), the tag is seen in at least half the readings, and the readings agree within `max_tag_spread_mm`.
+2. The tag pose tracker reads the tag `tag_samples` times (default 5). Each reading is transformed into the world frame. A reading counts only if the tag lies roughly flat (normal within `max_tag_tilt_deg` of straight down; only its heading is used), the tag is seen in at least half the readings, and the readings agree within `max_tag_spread_mm`.
 3. Each hole is the tag pose plus the hole's fixed offset in the tag's frame (`fridge.Config.HoleSpot`). The bottle's base is `cover_top_above_floor_mm` below the tag, measured in world Z.
 
 A tile is looked at once per fridge session, so a swap looks once (or reuses the last look for `tag_cache_sec`). If the tag can't be seen or fails a check, nothing moves and the error is reported.
@@ -120,7 +120,7 @@ While a move is unresolved, `reset` refuses to run, because it would set the bot
 | `hole_offsets_mm` | Hole centers from the tag in the tag frame. Defaults to the tile SVG's four holes. |
 | `wall_top_above_floor_mm` | Fridge wall height. Bottles are lifted until their base clears the higher of the cover and the walls, plus `carry_clearance_mm` (default 20). |
 | `min_carry_base_z` | Overrides that lift height as an absolute world Z. |
-| `tag_samples`, `max_tag_tilt_deg`, `max_tag_spread_mm` | Tag reading checks. Defaults 5, 10°, 3 mm. |
+| `tag_samples`, `max_tag_tilt_deg`, `max_tag_spread_mm` | Tag reading checks. Defaults 5, 20°, 3 mm. Only the tag's position and heading place the holes (the cover is level), so tilt is only a sanity check. |
 | `tag_cache_sec` | Reuse a tile's last look for this long. Default 0, meaning once per fridge session. |
 | `staged_timeout_sec` | Default 900. Negative never returns the bottle. |
 | `neck_grip_from_top_mm` | Default 35. |

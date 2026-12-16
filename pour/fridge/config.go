@@ -30,7 +30,7 @@ const (
 	defaultPlaceDropMm       = 3
 	defaultBottleWidthMm     = 80
 	defaultTagSamples        = 5
-	defaultMaxTagTiltDeg     = 10
+	defaultMaxTagTiltDeg     = 20
 	defaultMaxTagSpreadMm    = 3
 )
 
@@ -75,7 +75,9 @@ type Config struct {
 	// Default 5.
 	TagSamples int `json:"tag_samples,omitempty"`
 	// MaxTagTiltDeg rejects tag poses whose normal is further than this from
-	// vertical. Default 10.
+	// vertical. It catches a wrong camera frame or a misread tag, not normal
+	// tilt noise (a small tag's tilt is its least accurate reading). Default
+	// 20.
 	MaxTagTiltDeg float64 `json:"max_tag_tilt_deg,omitempty"`
 	// MaxTagSpreadMm rejects a look whose samples disagree by more than this.
 	// Default 3.
@@ -531,6 +533,24 @@ func (c *Config) CombineSamples(tagID int, samples []TagSample, now time.Time) (
 
 func sq(v float64) float64 { return v * v }
 
+// flatAxes returns the tag's x and y axes projected onto the world XY plane:
+// heading only. y is rebuilt perpendicular to x, keeping the tag's
+// handedness, so a tilt can't skew or shrink the hole pattern.
+func flatAxes(r [3][3]float64) (x, y [3]float64) {
+	x = [3]float64{r[0][0], r[1][0], 0}
+	n := math.Hypot(x[0], x[1])
+	if n == 0 {
+		return col(r, 0), col(r, 1)
+	}
+	x[0], x[1] = x[0]/n, x[1]/n
+	// y is x turned 90 degrees in the plane, on the side the tag's y points.
+	y = [3]float64{-x[1], x[0], 0}
+	if y[0]*r[0][1]+y[1]*r[1][1] < 0 {
+		y[0], y[1] = -y[0], -y[1]
+	}
+	return x, y
+}
+
 // orthonormalize turns a summed rotation matrix back into a rotation
 // (Gram-Schmidt on the x and y columns, z = x cross y).
 func orthonormalize(m [3][3]float64) ([3][3]float64, error) {
@@ -562,16 +582,17 @@ func orthonormalize(m [3][3]float64) ([3][3]float64, error) {
 }
 
 // HoleSpot is the one place hole positions come from: the hole's offset
-// from the tag, carried into the world by the tag's observed pose. The
-// bottle's base is the cover height below the tag (measured in world Z, so
-// a slightly tilted tag doesn't move it).
+// from the tag, carried into the world by the tag's observed position and
+// heading. The cover is level, so only the tag's yaw is used: its x and y
+// axes are flattened onto the horizontal plane, which keeps tilt noise out of
+// the hole positions. The bottle's base is the cover height below the tag.
 func (c *Config) HoleSpot(obs TileObservation, hole int) (Spot, error) {
 	offs := c.holeOffsets()
 	if hole < 1 || hole > len(offs) {
 		return Spot{}, fmt.Errorf("tile %d has no hole %d", obs.TagID, hole)
 	}
 	o := offs[hole-1]
-	x, y := col(obs.R, 0), col(obs.R, 1)
+	x, y := flatAxes(obs.R)
 	coverZ := obs.Pos.Z
 	floorZ := coverZ - c.CoverTopAboveFloorMm
 	clear := coverZ
