@@ -108,6 +108,11 @@
   // request limit and starves Touch/FindCups.
   const cupDetailRefreshMs = 2000;
   let cupDetailInFlight = false;
+  // TEMPORARY: PCD polling is off. Each GetObjectPointClouds runs the SAM3 merge
+  // on the same camera the cart samples before pickup, and the two callers
+  // taking turns made each pickup sample ~1.5-2s instead of ~0.9s. The 3D cup
+  // view stays empty while this is false. Set it back to true to re-enable.
+  const PCD_POLLING_ENABLED = false;
 
   let leftArm: ArmClient | null = null;
   let rightArm: ArmClient | null = null;
@@ -223,6 +228,7 @@
 
         // Pause heavy PCD polling while Touch/demo owns the merge camera.
         if (
+          PCD_POLLING_ENABLED &&
           showStillImages(status) &&
           !cupDetailInFlight &&
           Date.now() - cupDetailLastFetch >= cupDetailRefreshMs
