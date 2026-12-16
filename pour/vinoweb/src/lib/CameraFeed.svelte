@@ -8,10 +8,12 @@
     partID: string;
     label: string;
     overlay?: Snippet;
+    // Drawn over the whole picture (under the label), e.g. the pour animation.
+    effect?: Snippet;
     stillImageUrl?: string | null;
   }
 
-  let { name, partID, label, overlay, stillImageUrl }: Props = $props();
+  let { name, partID, label, overlay, effect, stillImageUrl }: Props = $props();
 
   let streamKey = $state(0);
   let reconnecting = $state(false);
@@ -113,6 +115,12 @@
     {/if}
   {/if}
 
+  {#if effect}
+    <div class="effect">
+      {@render effect()}
+    </div>
+  {/if}
+
   {#if overlay}
     <div class="overlay left">
       {@render overlay()}
@@ -149,6 +157,13 @@
     height: 100%;
     object-fit: cover;
     display: block;
+  }
+
+  .effect {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    pointer-events: none;
   }
 
   .camera-label {

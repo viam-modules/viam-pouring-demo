@@ -7,6 +7,7 @@
   import Status from "./lib/status.svelte";
   import SamplingOverlay from "./lib/SamplingOverlay.svelte";
   import PourDoneOverlay from "./lib/PourDoneOverlay.svelte";
+  import PointCloud3D from "./lib/PointCloud3D.svelte";
   import type { SegmentedObject } from "./lib/types.js";
   import { parseVisionCupObjects } from "./lib/parseVisionCups.js";
 
@@ -68,6 +69,8 @@
 
   function applyStatus(next: StatusKey, done?: number, total?: number) {
     if (next === "sampling") {
+      // A new pickup: drop the last glass's cloud so it can't show by mistake.
+      if (status !== "sampling") pickupCloud = null;
       if (samplingHold) {
         clearTimeout(samplingHold);
         samplingHold = null;
@@ -93,6 +96,52 @@
 
   // The pour is done and the glass is back on the table until it is taken.
   const showPourDone = $derived(status === "waiting");
+
+  // -- Pour progress (animation over the pour camera) --
+  let pourPercent = $state<number | null>(null);
+
+  // -- Pickup cloud: every agreeing sample of the last pickup, merged --
+  let pickupCloud = $state<SegmentedObject | null>(null);
+  let pickupCloudSamples = $state(0);
+  let pickupCupHeightMm = $state(0);
+  let pickupCupWidthMm = $state(0);
+  let pickupCloudId = 0;
+  let pickupCloudInFlight = false;
+
+  const asNumbers = (v: unknown): number[] =>
+    Array.isArray(v) ? v.filter((n): n is number => typeof n === "number") : [];
+
+  async function fetchPickupCloud() {
+    if (!cartClient || pickupCloudInFlight) return;
+    pickupCloudInFlight = true;
+    try {
+      const r = (await cartClient.doCommand(Struct.fromJson({ "pickup-cloud": true }))) as any;
+      if (r && typeof r.id === "number" && r.id > 0) {
+        const x = asNumbers(r.x);
+        const y = asNumbers(r.y);
+        const z = asNumbers(r.z);
+        const n = Math.min(x.length, y.length, z.length);
+        pickupCloud =
+          n === 0
+            ? null
+            : { index: 0, totalPoints: n, points_x: x.slice(0, n), points_y: y.slice(0, n), points_z: z.slice(0, n) };
+        pickupCloudSamples = typeof r.samples === "number" ? r.samples : 0;
+        pickupCupHeightMm = typeof r.cup_height === "number" ? r.cup_height : 0;
+        pickupCupWidthMm = typeof r.cup_width === "number" ? r.cup_width : 0;
+        pickupCloudId = r.id;
+      }
+    } catch (err) {
+      console.warn("pickup-cloud failed:", err);
+    } finally {
+      pickupCloudInFlight = false;
+    }
+  }
+
+  // While the arm picks the glass up and preps the pour, the panel shows the
+  // merged pickup cloud instead of the cameras.
+  const showPickupCloud = $derived(
+    (status === "picking" || status === "prepping") && pickupCloud !== null
+  );
 
   // Number keys preview each status locally (the next status poll overrides
   // it). Pressing the "sampling" key again steps the progress ring.
@@ -260,6 +309,11 @@
             const r = result as any;
             if ("status" in r && typeof r.status === "string") {
               const s = r.status;
+              pourPercent = typeof r.pour_percent === "number" ? r.pour_percent : null;
+              // Any change, not just an increase: the id starts over when the module restarts.
+              if (typeof r.pickup_cloud_id === "number" && r.pickup_cloud_id > 0 && r.pickup_cloud_id !== pickupCloudId) {
+                fetchPickupCloud();
+              }
               if ((Object.keys(statusMessages) as StatusKey[]).includes(s as StatusKey)) {
                 applyStatus(
                   s as StatusKey,
@@ -335,7 +389,14 @@
   <aside class="sidebar"></aside>
   <MainContent
     {status}
-    takeover={showSampling ? samplingView : showPourDone ? pourDoneView : undefined}
+    takeover={showSampling
+      ? samplingView
+      : showPickupCloud
+        ? pickupCloudView
+        : showPourDone
+          ? pourDoneView
+          : undefined}
+    {pourPercent}
     pourCamName={POUR_CAM}
     showPointCloud={PCD_POLLING_ENABLED}
     {segmentedObjects}
@@ -358,6 +419,19 @@
   <PourDoneOverlay />
 {/snippet}
 
+{#snippet pickupCloudView()}
+  <div class="pickup-cloud">
+    <PointCloud3D
+      objects={pickupCloud ? [pickupCloud] : []}
+      cupHeightMm={pickupCupHeightMm}
+      cupWidthMm={pickupCupWidthMm}
+    />
+    <span class="pickup-cloud-caption">
+      Your glass · {pickupCloudSamples} sample{pickupCloudSamples === 1 ? "" : "s"} combined
+    </span>
+  </div>
+{/snippet}
+
 <style>
   .app-container {
     height: calc(100vh - 80px);
@@ -370,4 +444,26 @@
     overflow: hidden;
   }
   .sidebar { color: white; padding: 40px; overflow-y: auto; }
+
+  .pickup-cloud {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    border-radius: 12px;
+    overflow: hidden;
+    background: #1a1a2e;
+  }
+
+  .pickup-cloud-caption {
+    position: absolute;
+    top: 16px;
+    left: 16px;
+    padding: 4px 12px;
+    border-radius: 15px;
+    background: rgba(180, 37, 244, 0.85);
+    color: #fff;
+    font-size: 0.875rem;
+    font-weight: 600;
+    letter-spacing: 0.16px;
+  }
 </style>

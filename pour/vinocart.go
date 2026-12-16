@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/png"
 	"io/fs"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -195,6 +196,15 @@ type VinoCart struct {
 	// Pickup sampling progress, for the UI while status is "sampling".
 	sampleDone  int
 	sampleTotal int
+	// Pour progress for the UI while status is "pouring": the pour camera's
+	// change from its first frame as a percent of glass_pour_motion_threshold
+	// (100 once the pour is detected). pourKnown is false when the pour has
+	// no such measure (ML fullness model, pour-max).
+	pourPercent float64
+	pourKnown   bool
+
+	pickupCloudLock sync.Mutex
+	pickupCloud     *pickupCloud // the last pickup's merged sample clouds
 
 	latestPour    time.Time
 	pourInspector *pourInsepctor
@@ -225,12 +235,20 @@ func (vc *VinoCart) Status(ctx context.Context) (map[string]interface{}, error) 
 func (vc *VinoCart) statusMap() map[string]interface{} {
 	vc.statusLock.Lock()
 	status, done, total := vc.status, vc.sampleDone, vc.sampleTotal
+	pourPercent, pourKnown := vc.pourPercent, vc.pourKnown
 	vc.statusLock.Unlock()
 
-	m := map[string]interface{}{"status": status, "loop": vc.loopRunning()}
+	m := map[string]interface{}{
+		"status":          status,
+		"loop":            vc.loopRunning(),
+		"pickup_cloud_id": vc.pickupCloudID(),
+	}
 	if status == "sampling" {
 		m["sample"] = done
 		m["samples"] = total
+	}
+	if status == "pouring" && pourKnown {
+		m["pour_percent"] = pourPercent
 	}
 	if e := vc.loopError(); e != "" {
 		m["loop_error"] = e
@@ -247,6 +265,12 @@ func (vc *VinoCart) DoCommand(ctx context.Context, cmd map[string]interface{}) (
 		// Stop also turns the loop off so the arms don't start again by themselves.
 		vc.StopLoop()
 		return nil, multierr.Combine(vc.c.Arm.Stop(ctx, nil), vc.c.BottleArm.Stop(ctx, nil))
+	}
+
+	if cmd["pickup-cloud"] == true {
+		// Read-only, so allowed while the loop runs: the UI fetches the merged
+		// samples of the last pickup when pickup_cloud_id changes.
+		return vc.pickupCloudReply(), nil
 	}
 
 	if on, ok := cmd["loop"].(bool); ok {
@@ -360,6 +384,12 @@ func (vc *VinoCart) setSampleProgress(done, total int) {
 	vc.statusLock.Lock()
 	defer vc.statusLock.Unlock()
 	vc.sampleDone, vc.sampleTotal = done, total
+}
+
+func (vc *VinoCart) setPourProgress(percent float64, known bool) {
+	vc.statusLock.Lock()
+	defer vc.statusLock.Unlock()
+	vc.pourPercent, vc.pourKnown = math.Max(0, math.Min(100, percent)), known
 }
 
 func (vc *VinoCart) setStatus(s string) {
@@ -1047,6 +1077,7 @@ func (vc *VinoCart) PourMax(ctx context.Context) error {
 }
 
 func (vc *VinoCart) pour(ctx context.Context, simulateNoVision bool) error {
+	vc.setPourProgress(0, false)
 	vc.setStatus("pouring")
 
 	isHoldingCup, err := vc.c.Gripper.IsHoldingSomething(ctx, nil)
@@ -1190,6 +1221,7 @@ func (vc *VinoCart) pour(ctx context.Context, simulateNoVision bool) error {
 		vc.logger.Info("*** using glass fullness ml model ***")
 	} else {
 		vc.logger.Info("*** using image delta logic ***")
+		vc.setPourProgress(0, true)
 	}
 	var pd *pourDetector
 
@@ -1291,6 +1323,7 @@ func (vc *VinoCart) pour(ctx context.Context, simulateNoVision bool) error {
 			}
 			if isGoodPour && visionFired.CompareAndSwap(false, true) {
 				vc.logger.Infof(" **** good pour detected *** ")
+				vc.setPourProgress(100, true)
 				// Keep pouring briefly so the cup finishes filling.
 				time.AfterFunc(pourGraceAfterDetect, func() {
 					requestStop("vision grace")
@@ -1303,8 +1336,12 @@ func (vc *VinoCart) pour(ctx context.Context, simulateNoVision bool) error {
 				delta, _ := pd.differentDebug(img)
 				deltaMax := vc.conf.glassPourMotionThreshold()
 				vc.logger.Infof("fn: %v delta: %0.2f (%f)", fn, delta, deltaMax)
+				if !visionFired.Load() && deltaMax > 0 {
+					vc.setPourProgress(100*delta/deltaMax, true)
+				}
 				if delta >= deltaMax && visionFired.CompareAndSwap(false, true) {
 					vc.logger.Infof(" **** motion detected *** ")
+					vc.setPourProgress(100, true)
 					// Keep pouring briefly so the cup finishes filling.
 					time.AfterFunc(pourGraceAfterDetect, func() {
 						requestStop("vision grace")

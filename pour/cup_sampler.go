@@ -70,6 +70,10 @@ func (vc *VinoCart) locateCup(ctx context.Context, n int, maxDev, maxWidth float
 
 	switch res.Verdict {
 	case cupStable:
+		if progress != nil {
+			// Pickup path: keep the agreeing samples' clouds for the UI.
+			vc.storePickupCloud(objs, res)
+		}
 		return &cupTarget{Center: res.Center, Consensus: res}, nil
 	case cupAbsent:
 		return nil, errNoObjects

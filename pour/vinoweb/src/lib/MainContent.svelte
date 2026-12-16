@@ -2,6 +2,7 @@
   import type { Snippet } from "svelte";
   import PointCloud3D from "./PointCloud3D.svelte";
   import CameraFeed from "./CameraFeed.svelte";
+  import PourWave from "./PourWave.svelte";
   import type { SegmentedObject } from "./types.js";
 
   interface Props {
@@ -12,6 +13,8 @@
     takeover?: Snippet;
     // Camera that watches the glass during the pour (the corner webcam).
     pourCamName: string;
+    // Pour progress 0-100 for the animation over the pour camera, or null.
+    pourPercent?: number | null;
     // The 3D cup view is only drawn while its data is being polled; with
     // polling off it would just be an empty panel.
     showPointCloud?: boolean;
@@ -27,6 +30,7 @@
     status,
     takeover,
     pourCamName,
+    pourPercent = null,
     showPointCloud = false,
     segmentedObjects = [],
     cupHeightMm = 0,
@@ -50,7 +54,11 @@
   {:else if pouring}
     <section class="content-area pour-only">
       <div class="cam-area">
-        <CameraFeed name={pourCamName} partID="xxx" label="Pour Camera" />
+        <CameraFeed name={pourCamName} partID="xxx" label="Pour Camera">
+          {#snippet effect()}
+            <PourWave percent={pourPercent} />
+          {/snippet}
+        </CameraFeed>
       </div>
     </section>
   {:else}
