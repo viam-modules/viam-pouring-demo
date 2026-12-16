@@ -39,6 +39,17 @@ func topDown(p fridge.Point, thetaDeg float64) *referenceframe.PoseInFrame {
 	))
 }
 
+// HoleGripPose is the top-down gripper pose that grips the neck of a bottle
+// of the given beverage standing in fridge hole (row, col), 1-based. Hole
+// positions only come from the grid (fridge.GridConfig.HoleCenter).
+func HoleGripPose(cfg *fridge.Config, row, col int, bev fridge.Beverage) (grip, hover *referenceframe.PoseInFrame, err error) {
+	g, h, err := cfg.HoleGripPoint(row, col, bev)
+	if err != nil {
+		return nil, nil, err
+	}
+	return topDown(g, cfg.GripThetaDeg), topDown(h, cfg.GripThetaDeg), nil
+}
+
 // bottleObstacles are boxes for the bottles standing at the given locations.
 func (fr *fridgeRobot) bottleObstacles(others []fridge.Occupied) ([]*referenceframe.GeometriesInFrame, error) {
 	w := fr.cfg.BottleWidth()

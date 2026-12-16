@@ -356,9 +356,9 @@ func (m *Manager) unstage(ctx context.Context, r Robot) error {
 	if s.StagedFrom != "" && s.Locations[s.StagedFrom] == "" {
 		dst = s.StagedFrom
 	} else {
-		for _, sl := range m.cfg.Slots {
-			if s.Locations[sl.Name] == "" {
-				dst = sl.Name
+		for _, n := range m.cfg.SlotNames() {
+			if s.Locations[n] == "" {
+				dst = n
 				break
 			}
 		}
@@ -377,9 +377,9 @@ func (m *Manager) unstage(ctx context.Context, r Robot) error {
 }
 
 func (m *Manager) slotWith(s *State, id string) string {
-	for _, sl := range m.cfg.Slots {
-		if s.Locations[sl.Name] == id {
-			return sl.Name
+	for _, n := range m.cfg.SlotNames() {
+		if s.Locations[n] == id {
+			return n
 		}
 	}
 	return ""
@@ -601,6 +601,31 @@ func (m *Manager) Retry() error {
 		m.poke()
 	}
 	return err
+}
+
+// Restock records a new inventory after the fridge was refilled by hand:
+// every hole listed gets that beverage ("" for empty); holes not listed are
+// left as they are. The stage is not touched (use SetLocation).
+func (m *Manager) Restock(layout map[string]string) error {
+	for hole, id := range layout {
+		if !m.cfg.isSlot(hole) {
+			return fmt.Errorf("%q is not a usable hole", hole)
+		}
+		if id != "" {
+			if _, ok := m.cfg.beverage(id, m.defaultHeight); !ok {
+				return fmt.Errorf("unknown beverage %q in %q", id, hole)
+			}
+		}
+	}
+	return m.commit(func(s *State) error {
+		if s.Transit != nil {
+			return fmt.Errorf("a bottle move is in progress")
+		}
+		for hole, id := range layout {
+			s.Locations[hole] = id
+		}
+		return nil
+	})
 }
 
 // ResetToConfig forgets everything and starts again from the config's

@@ -83,8 +83,8 @@ func (s *State) clone() *State {
 // initialState builds the state used when nothing is saved yet.
 func initialState(c *Config) *State {
 	s := &State{Version: stateVersion, Locations: map[string]string{Stage: c.Stage.Beverage}}
-	for _, sl := range c.Slots {
-		s.Locations[sl.Name] = sl.Beverage
+	for _, n := range c.SlotNames() {
+		s.Locations[n] = c.Layout[n]
 	}
 	return s
 }
@@ -98,8 +98,8 @@ func reconcile(s *State, c *Config) []string {
 		s.Locations = map[string]string{}
 	}
 	want := map[string]string{Stage: c.Stage.Beverage}
-	for _, sl := range c.Slots {
-		want[sl.Name] = sl.Beverage
+	for _, n := range c.SlotNames() {
+		want[n] = c.Layout[n]
 	}
 	for name, bev := range want {
 		if _, ok := s.Locations[name]; !ok {
