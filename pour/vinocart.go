@@ -629,8 +629,12 @@ func (vc *VinoCart) pickUpCup(ctx context.Context, target *cupTarget) error {
 
 	obstacles := []*referenceframe.GeometriesInFrame{}
 	// The cup geometry is labeled "cup" to avoid "unnamedWorldStateGeometry" collisions.
-	obstacles = append(obstacles, referenceframe.NewGeometriesInFrame("world", []spatialmath.Geometry{target.Obj.Geometry}))
-	vc.logger.Infof("add cup as obstacle %v", target.Obj.Geometry)
+	cupGeom, err := vc.cupObstacle(target.Center)
+	if err != nil {
+		return err
+	}
+	obstacles = append(obstacles, referenceframe.NewGeometriesInFrame("world", []spatialmath.Geometry{cupGeom}))
+	vc.logger.Infof("add cup as obstacle %v", cupGeom)
 
 	worldState, err := referenceframe.NewWorldState(obstacles, nil)
 	if err != nil {

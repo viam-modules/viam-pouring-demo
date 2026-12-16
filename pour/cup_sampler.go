@@ -20,10 +20,7 @@ var errCupUnstable = errors.New("cup position unstable")
 // cupTarget is where to pick the cup up, built from several samples.
 type cupTarget struct {
 	// Center is the median of the agreeing samples (world frame, mm).
-	Center r3.Vector
-	// Obj is the agreeing sample nearest Center, with its geometry moved onto
-	// Center. It is added to the world state as an obstacle for the approach.
-	Obj       *viz.Object
+	Center    r3.Vector
 	Consensus cupConsensus
 }
 
@@ -35,13 +32,14 @@ type cupTarget struct {
 func (vc *VinoCart) LocateCup(ctx context.Context) (*cupTarget, error) {
 	n := vc.conf.pickupSamples()
 	maxDev := vc.conf.pickupMaxDeviationMM()
+	maxWidth := vc.conf.pickupMaxWidthMM()
 
 	start := time.Now()
 	objs, err := vc.sampleCups(ctx, n)
 	if err != nil {
 		return nil, err
 	}
-	res := judgeCupSamples(cupObservations(objs), maxDev, false)
+	res := judgeCupSamples(cupObservations(objs), maxDev, maxWidth, false)
 	vc.logger.Infof("LocateCup batch 1 in %v: %v", time.Since(start), res)
 
 	if res.Verdict == cupNeedMore {
@@ -50,13 +48,13 @@ func (vc *VinoCart) LocateCup(ctx context.Context) (*cupTarget, error) {
 			return nil, err
 		}
 		objs = append(objs, more...)
-		res = judgeCupSamples(cupObservations(objs), maxDev, true)
+		res = judgeCupSamples(cupObservations(objs), maxDev, maxWidth, true)
 		vc.logger.Infof("LocateCup batch 2 in %v: %v", time.Since(start), res)
 	}
 
 	switch res.Verdict {
 	case cupStable:
-		return newCupTarget(objs, res)
+		return &cupTarget{Center: res.Center, Consensus: res}, nil
 	case cupAbsent:
 		return nil, errNoObjects
 	default:
@@ -97,41 +95,29 @@ func cupObservations(objs []*viz.Object) []cupObservation {
 			continue
 		}
 		md := o.MetaData()
-		obs[i] = cupObservation{Detected: true, Center: md.Center()}
+		obs[i] = cupObservation{
+			Detected: true,
+			Center:   md.Center(),
+			// Same width as AnalyzeObject: mean of the X and Y extents.
+			Width: ((md.MaxX - md.MinX) + (md.MaxY - md.MinY)) / 2,
+		}
 	}
 	return obs
 }
 
-func newCupTarget(objs []*viz.Object, res cupConsensus) (*cupTarget, error) {
-	if len(res.Inliers) == 0 {
-		return nil, fmt.Errorf("no agreeing cup samples: %v", res)
-	}
-
-	best := res.Inliers[0]
-	bestDist := -1.0
-	for _, i := range res.Inliers {
-		md := objs[i].MetaData()
-		d := xyDistance(md.Center(), res.Center)
-		if bestDist < 0 || d < bestDist {
-			best, bestDist = i, d
-		}
-	}
-	rep := objs[best]
-	if rep.Geometry == nil {
-		return nil, fmt.Errorf("cup sample %d has no geometry", best)
-	}
-
-	md := rep.MetaData()
-	repCenter := md.Center()
-	shift := r3.Vector{X: res.Center.X - repCenter.X, Y: res.Center.Y - repCenter.Y}
-	geom := rep.Geometry.Transform(spatialmath.NewPoseFromPoint(shift))
-	geom.SetLabel("cup")
-
-	return &cupTarget{
-		Center:    res.Center,
-		Obj:       &viz.Object{PointCloud: rep.PointCloud, Geometry: geom},
-		Consensus: res,
-	}, nil
+// cupObstacle is the box the arm must not hit while approaching the cup: the
+// configured glass (cup_width x cup_width x cup_height) standing on the table
+// (z=0) at center. It is sized from the config, not from a camera cloud, so a
+// sample that caught a hand or a still-settling cloud cannot inflate it until
+// every grasp pose collides.
+func (vc *VinoCart) cupObstacle(center r3.Vector) (spatialmath.Geometry, error) {
+	w := vc.conf.cupWidth()
+	h := vc.conf.CupHeight
+	return spatialmath.NewBox(
+		spatialmath.NewPoseFromPoint(r3.Vector{X: center.X, Y: center.Y, Z: h / 2}),
+		r3.Vector{X: w, Y: w, Z: h},
+		"cup",
+	)
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {

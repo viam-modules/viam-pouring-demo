@@ -42,7 +42,9 @@ Before every pickup the cart samples the SAM3 merged-cup camera several times in
 3. Otherwise it takes the same number of samples again, drops the samples that are more than `pickup_max_deviation_mm` from the median, and picks up at the median of the rest, as long as at least 70% of all samples agree.
 4. If half or more of the samples see no glass, there is no glass. If the samples still don't agree, it does not pick up (`cup position unstable`).
 
-Only X/Y is used for the pickup point; the grip height comes from `cup_height` and `cup_grip_height_offset`.
+A sample wider than `pickup_max_width_mm` (default 1.5 × `cup_width`) is not used for the position: it is a glass plus something else, such as a hand placing it, or the depth cloud still settling right after the glass is set down. It still counts as "something is there", so it never makes the spot look empty.
+
+Only X/Y is used for the pickup point; the grip height comes from `cup_height` and `cup_grip_height_offset`. The obstacle the arm plans around is a `cup_width` × `cup_width` × `cup_height` box at that point, sized from the config rather than the camera cloud.
 
 **Loop mode** picks up the glass as soon as the samples agree on one, with no button press: it pours, puts the glass back, waits for it to be taken away, and starts watching again. The glass counts as taken away only after two looks in a row find nothing, so a filled glass that drops out of the segmentation for a moment is not poured into again. If picking up, pouring or putting back fails, loop mode turns itself off (status goes to `manual mode` and `loop_error` says why); check the cart and turn it back on. Turn it on with `"loop": true` in the config, or at runtime with DoCommand:
 

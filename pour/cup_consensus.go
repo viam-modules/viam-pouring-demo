@@ -20,13 +20,21 @@ const (
 	// pickupMinInlierFraction is the share of all samples (empty ones included)
 	// that must agree on the cup position after the extra batch.
 	pickupMinInlierFraction = 0.7
+
+	// defaultPickupMaxWidthFactor times cup_width is the widest cloud still
+	// taken as a glass alone. A glass sitting still measures up to ~1.3x
+	// cup_width (partial, noisy cloud); a hand placing it, or the RealSense
+	// depth still settling just after it is set down, gives 1.6-2.2x.
+	defaultPickupMaxWidthFactor = 1.5
 )
 
 // cupObservation is one sample of the cup camera: whether a cup cloud came
-// back, and if so the center of its bounding box in the world frame (mm).
+// back, and if so the center of its bounding box in the world frame (mm) and
+// its width (mean of the X and Y extents, mm).
 type cupObservation struct {
 	Detected bool
 	Center   r3.Vector
+	Width    float64
 }
 
 type cupVerdict int
@@ -67,6 +75,10 @@ type cupConsensus struct {
 
 	Total    int
 	Detected int
+	// Oversized counts detected samples wider than MaxWidth: something is
+	// there, but not a glass on its own (a hand, or a cloud still settling).
+	// They are never inliers, and they don't count as empty either.
+	Oversized int
 	// Inliers indexes the observations within MaxDeviation (XY) of Center.
 	Inliers []int
 
@@ -77,12 +89,13 @@ type cupConsensus struct {
 	InlierSpread float64
 
 	MaxDeviation float64
+	MaxWidth     float64
 }
 
 func (c cupConsensus) String() string {
-	return fmt.Sprintf("%v: center=(%0.1f, %0.1f, %0.1f) detected=%d/%d inliers=%d spread=%0.1fmm inlier_spread=%0.1fmm max_dev=%0.1fmm",
-		c.Verdict, c.Center.X, c.Center.Y, c.Center.Z, c.Detected, c.Total, len(c.Inliers),
-		c.Spread, c.InlierSpread, c.MaxDeviation)
+	return fmt.Sprintf("%v: center=(%0.1f, %0.1f, %0.1f) detected=%d/%d oversized=%d inliers=%d spread=%0.1fmm inlier_spread=%0.1fmm max_dev=%0.1fmm max_width=%0.1fmm",
+		c.Verdict, c.Center.X, c.Center.Y, c.Center.Z, c.Detected, c.Total, c.Oversized, len(c.Inliers),
+		c.Spread, c.InlierSpread, c.MaxDeviation, c.MaxWidth)
 }
 
 // judgeCupSamples decides whether a set of cup observations is good enough to
@@ -94,31 +107,49 @@ func (c cupConsensus) String() string {
 // batch together) outliers are dropped, and the inliers must make up at least
 // pickupMinInlierFraction of all samples. In both cases, if half or more of the
 // samples are empty the cup is reported absent.
-func judgeCupSamples(obs []cupObservation, maxDeviation float64, final bool) cupConsensus {
-	res := cupConsensus{Total: len(obs), MaxDeviation: maxDeviation}
+//
+// A sample wider than maxWidth (when maxWidth > 0) is something that is not a
+// glass alone. It still counts as detected, so it never makes the cup look
+// absent (a hand reaching for a poured glass must not read as "taken away"),
+// but it is never used for the position.
+func judgeCupSamples(obs []cupObservation, maxDeviation, maxWidth float64, final bool) cupConsensus {
+	res := cupConsensus{Total: len(obs), MaxDeviation: maxDeviation, MaxWidth: maxWidth}
 
-	detected := make([]int, 0, len(obs))
+	usable := make([]int, 0, len(obs))
 	for i, o := range obs {
-		if o.Detected {
-			detected = append(detected, i)
+		if !o.Detected {
+			continue
 		}
+		res.Detected++
+		if maxWidth > 0 && o.Width > maxWidth {
+			res.Oversized++
+			continue
+		}
+		usable = append(usable, i)
 	}
-	res.Detected = len(detected)
 
 	if len(obs) == 0 || res.Detected*2 <= res.Total {
 		res.Verdict = cupAbsent
 		return res
 	}
+	if len(usable) == 0 {
+		if final {
+			res.Verdict = cupUnstable
+		} else {
+			res.Verdict = cupNeedMore
+		}
+		return res
+	}
 
-	median := medianCenter(obs, detected)
-	res.Spread = maxXYDistance(obs, detected, median)
+	median := medianCenter(obs, usable)
+	res.Spread = maxXYDistance(obs, usable, median)
 
-	inliers := withinXY(obs, detected, median, maxDeviation)
+	inliers := withinXY(obs, usable, median, maxDeviation)
 	// Re-center on the inliers alone so a far outlier cannot drag the median,
 	// then re-select against the new center.
 	if len(inliers) > 0 {
 		median = medianCenter(obs, inliers)
-		inliers = withinXY(obs, detected, median, maxDeviation)
+		inliers = withinXY(obs, usable, median, maxDeviation)
 	}
 	res.Inliers = inliers
 	if len(inliers) > 0 {
@@ -127,7 +158,7 @@ func judgeCupSamples(obs []cupObservation, maxDeviation float64, final bool) cup
 	}
 
 	allAgree := res.Detected == res.Total &&
-		len(inliers) == res.Detected &&
+		len(inliers) == res.Total &&
 		res.InlierSpread <= maxDeviation
 
 	switch {

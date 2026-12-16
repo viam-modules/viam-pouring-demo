@@ -89,6 +89,11 @@ type Config struct {
 	// PickupMaxDeviationMM is how far (XY, mm) a sample may sit from the median
 	// pickup point and still count as agreeing (default 10).
 	PickupMaxDeviationMM float64 `json:"pickup_max_deviation_mm"`
+	// PickupMaxWidthMM is the widest cup cloud (mean of X and Y extents, mm)
+	// still taken as a glass alone (default 1.5 x cup_width). Wider samples
+	// (a hand, or depth still settling after the glass is set down) are not
+	// used for the pickup point.
+	PickupMaxWidthMM float64 `json:"pickup_max_width_mm"`
 	// PickupSampleIntervalMS is the pause between samples (default 100).
 	PickupSampleIntervalMS int `json:"pickup_sample_interval_ms"`
 
@@ -176,6 +181,13 @@ func (c *Config) pickupMaxDeviationMM() float64 {
 		return c.PickupMaxDeviationMM
 	}
 	return defaultPickupMaxDeviationMM
+}
+
+func (c *Config) pickupMaxWidthMM() float64 {
+	if c.PickupMaxWidthMM > 0 {
+		return c.PickupMaxWidthMM
+	}
+	return defaultPickupMaxWidthFactor * c.cupWidth()
 }
 
 func (c *Config) pickupSampleInterval() time.Duration {
