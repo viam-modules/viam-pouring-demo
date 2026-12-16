@@ -335,6 +335,7 @@
   <aside class="sidebar"></aside>
   <MainContent
     {status}
+    takeover={showSampling ? samplingView : showPourDone ? pourDoneView : undefined}
     pourCamName={POUR_CAM}
     showPointCloud={PCD_POLLING_ENABLED}
     {segmentedObjects}
@@ -349,11 +350,13 @@
   </MainContent>
 </div>
 
-{#if showSampling}
+{#snippet samplingView()}
   <SamplingOverlay done={sampleDone} total={sampleTotal} />
-{:else if showPourDone}
+{/snippet}
+
+{#snippet pourDoneView()}
   <PourDoneOverlay />
-{/if}
+{/snippet}
 
 <style>
   .app-container {

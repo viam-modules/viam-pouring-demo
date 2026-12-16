@@ -7,6 +7,9 @@
   interface Props {
     statusBar: Snippet;
     status: string;
+    // When set, fills the panel in place of the cameras (sampling progress,
+    // "glass done").
+    takeover?: Snippet;
     // Camera that watches the glass during the pour (the corner webcam).
     pourCamName: string;
     // The 3D cup view is only drawn while its data is being polled; with
@@ -22,6 +25,7 @@
   let {
     statusBar,
     status,
+    takeover,
     pourCamName,
     showPointCloud = false,
     segmentedObjects = [],
@@ -39,7 +43,11 @@
     {@render statusBar()}
   </header>
 
-  {#if pouring}
+  {#if takeover}
+    <section class="content-area takeover">
+      {@render takeover()}
+    </section>
+  {:else if pouring}
     <section class="content-area pour-only">
       <div class="cam-area">
         <CameraFeed name={pourCamName} partID="xxx" label="Pour Camera" />
@@ -101,6 +109,10 @@
     border-radius: 16px;
     padding: 15px;
     overflow: hidden;
+  }
+
+  .content-area.takeover {
+    display: flex;
   }
 
   .content-area.pour-only {

@@ -1,8 +1,8 @@
 <script lang="ts">
   import { fade } from "svelte/transition";
 
-  // Full-screen view shown once the glass has been poured and put back, until
-  // the guest takes it away.
+  // Shown in the main panel once the glass has been poured and put back,
+  // until the guest takes it away.
   const message = "Remove your glass and place a new one to pour again";
 
   // Glass outline, shared by the clip path (closed) and the stroke (open rim).
@@ -46,22 +46,25 @@
 </div>
 
 <style>
+  /* Fills the panel it is placed in; sizes follow the panel (cq units). */
   .done-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 1000;
+    container-type: size;
+    width: 100%;
+    height: 100%;
+    border-radius: 12px;
+    overflow: hidden;
     background: #000;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: clamp(24px, 5vh, 64px);
-    padding: 0 6vw;
+    gap: 4cqh;
+    padding: 0 6cqw;
     color: #fff;
   }
 
   .glass {
-    width: min(58vh, 70vw, 640px);
+    width: min(64cqh, 70cqw);
     height: auto;
     display: block;
   }
@@ -80,7 +83,7 @@
   .message {
     margin: 0;
     max-width: 30ch;
-    font-size: clamp(1.75rem, 4.2vh, 3.25rem);
+    font-size: clamp(1.25rem, 5.5cqh, 3rem);
     line-height: 1.2;
     font-weight: 400;
     color: #fff;

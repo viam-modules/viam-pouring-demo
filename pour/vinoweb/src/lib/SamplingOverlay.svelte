@@ -2,7 +2,7 @@
   import { fade } from "svelte/transition";
   import logo from "../assets/viam.svg?raw";
 
-  // Full-screen view shown while the cart samples the glass before pickup.
+  // Shown in the main panel while the cart samples the glass before pickup.
   // `done` of `total` samples are taken; the ring fills in one step per sample.
   let { done = 0, total = 3 }: { done?: number; total?: number } = $props();
 
@@ -57,22 +57,25 @@
 </div>
 
 <style>
+  /* Fills the panel it is placed in; sizes follow the panel (cq units). */
   .sampling-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 1000;
+    container-type: size;
+    width: 100%;
+    height: 100%;
+    border-radius: 12px;
+    overflow: hidden;
     background: #000;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: clamp(32px, 6vh, 72px);
+    gap: 6cqh;
     color: #fff;
   }
 
   .ring-wrap {
     position: relative;
-    width: min(46vh, 46vw, 480px);
+    width: min(58cqh, 60cqw);
     aspect-ratio: 1;
   }
 
@@ -121,7 +124,7 @@
     grid-area: 1 / 1;
     margin: 0;
     color: #fff;
-    font-size: clamp(2rem, 4.5vh, 3.25rem);
+    font-size: clamp(1.25rem, 6cqh, 3rem);
     line-height: 1.2;
     font-weight: 400;
     letter-spacing: 0.01em;
