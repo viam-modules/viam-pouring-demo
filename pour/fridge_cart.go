@@ -6,6 +6,11 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/golang/geo/r3"
+
+	"go.viam.com/rdk/referenceframe"
+	"go.viam.com/rdk/spatialmath"
+
 	"github.com/viam-modules/viam-pouring-demo/pour/fridge"
 )
 
@@ -177,7 +182,7 @@ func (vc *VinoCart) useStagedBottleHeight() {
 // a fridge command.
 func (vc *VinoCart) fridgeDoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, bool, error) {
 	isFridgeCmd := false
-	for _, k := range []string{"select-beverage", "fridge-status", "fridge-set", "fridge-clear-fault", "fridge-retry", "fridge-reset-state", "fridge-step", "fridge-restock", "fridge-observe", "fridge-hole-pose"} {
+	for _, k := range []string{"select-beverage", "fridge-status", "fridge-set", "fridge-clear-fault", "fridge-retry", "fridge-reset-state", "fridge-step", "fridge-restock", "fridge-observe", "fridge-hole-pose", "fridge-return", "fridge-scene"} {
 		if _, ok := cmd[k]; ok {
 			isFridgeCmd = true
 		}
@@ -252,6 +257,10 @@ func (vc *VinoCart) fridgeDoCommand(ctx context.Context, cmd map[string]interfac
 		}
 		res := vc.tilePoses(obs, vc.fridge.HoleSpots(obs), bevID)
 		return res, true, nil
+	case cmd["fridge-return"] == true:
+		err = vc.fridge.RequestReturn()
+	case cmd["fridge-scene"] == true:
+		return map[string]interface{}{"objects": sceneToMaps(vc.fridge.Scene())}, true, nil
 	case cmd["fridge-retry"] == true:
 		err = vc.fridge.Retry()
 	case cmd["fridge-reset-state"] == true:
@@ -315,4 +324,57 @@ func (vc *VinoCart) tilePoses(obs fridge.TileObservation, spots []fridge.Spot, b
 		"tilt_deg":  obs.TiltDeg,
 		"holes":     holes,
 	}
+}
+
+// fridgeSceneObstacles are the fridge scene's planning obstacles (bottles at
+// the stage and in known holes), for a Move's WorldState. Locations in
+// exclude are left out.
+func (vc *VinoCart) fridgeSceneObstacles(exclude ...string) ([]*referenceframe.GeometriesInFrame, error) {
+	if vc.fridge == nil {
+		return nil, nil
+	}
+	geoms := []spatialmath.Geometry{}
+	for _, o := range vc.fridge.Scene(exclude...) {
+		if !o.Plan {
+			continue
+		}
+		g, err := spatialmath.NewBox(
+			spatialmath.NewPose(r3.Vector{X: o.Center.X, Y: o.Center.Y, Z: o.Center.Z},
+				&spatialmath.OrientationVectorDegrees{OZ: 1, Theta: o.YawDeg}),
+			r3.Vector{X: o.Dims.X, Y: o.Dims.Y, Z: o.Dims.Z},
+			"fridge-"+o.ID,
+		)
+		if err != nil {
+			return nil, err
+		}
+		geoms = append(geoms, g)
+	}
+	if len(geoms) == 0 {
+		return nil, nil
+	}
+	return []*referenceframe.GeometriesInFrame{referenceframe.NewGeometriesInFrame("world", geoms)}, nil
+}
+
+// sceneToMaps is the fridge-scene DoCommand answer, read by the fridge-scene
+// world state store.
+func sceneToMaps(objs []fridge.SceneObject) []interface{} {
+	out := []interface{}{}
+	for _, o := range objs {
+		out = append(out, map[string]interface{}{
+			"id":       o.ID,
+			"kind":     o.Kind,
+			"location": o.Location,
+			"beverage": o.Beverage,
+			"label":    o.Label,
+			"x":        o.Center.X,
+			"y":        o.Center.Y,
+			"z":        o.Center.Z,
+			"dx":       o.Dims.X,
+			"dy":       o.Dims.Y,
+			"dz":       o.Dims.Z,
+			"yaw":      o.YawDeg,
+			"plan":     o.Plan,
+		})
+	}
+	return out
 }

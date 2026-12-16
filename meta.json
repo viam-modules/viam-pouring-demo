@@ -24,6 +24,10 @@
         {
             "api": "rdk:service:vision",
             "model": "viam:pouring-demo:vision-cup-finder"
+        },
+        {
+            "api": "rdk:service:world_state_store",
+            "model": "viam:pouring-demo:fridge-scene"
         }
     ],
     "applications": [

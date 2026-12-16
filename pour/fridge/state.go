@@ -54,6 +54,10 @@ type State struct {
 	// Desired is a guest's pending choice.
 	Desired string `json:"desired,omitempty"`
 
+	// ReturnRequested asks for the staged bottle to go back to the fridge
+	// now (operator command).
+	ReturnRequested bool `json:"return_requested,omitempty"`
+
 	Transit *Transit `json:"transit,omitempty"`
 
 	// Fault stops all automatic moves until an operator clears it.

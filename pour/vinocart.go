@@ -708,6 +708,14 @@ func (vc *VinoCart) Touch(ctx context.Context) error {
 	obstacles = append(obstacles, referenceframe.NewGeometriesInFrame("world", []spatialmath.Geometry{obj.Geometry}))
 	vc.logger.Infof("add cup as obstacle %v", obj.Geometry)
 
+	// The staged bottle (if one is staged) and the fridge bottles, from the
+	// same scene the fridge-scene world state store shows.
+	fridgeObstacles, err := vc.fridgeSceneObstacles()
+	if err != nil {
+		return err
+	}
+	obstacles = append(obstacles, fridgeObstacles...)
+
 	worldState, err := referenceframe.NewWorldState(obstacles, nil)
 	if err != nil {
 		return err

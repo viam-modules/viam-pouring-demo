@@ -133,6 +133,28 @@ While a move is unresolved, `reset` refuses to run, because it would set the bot
 | `park_pose` | Optional gripper pose (world frame) the arm moves to, planned, after each fridge session. Without it the arm stays above the last spot it used. |
 | `state_file` | Overrides the state path. |
 
+### Bottles as obstacles, and the 3D scene
+
+The cart builds one scene from the fridge state: the staged bottle (when one is staged), each bottle in a hole of a tile that has been looked at, plus visual-only tag outlines and empty-hole markers. The bottles are passed as motion-planning obstacles (a per-move `WorldState`) to:
+
+- **cup pickup:** the cup arm avoids the staged bottle and the fridge bottles;
+- **fridge moves:** the bottle being gripped is left out.
+
+The staged bottle is then only an obstacle while it is really there, sized to that beverage's height. Disable the static `obstacle-right-bottle` component and drop `stage_obstacle_frames`. The bottle arm's grab and pour moves go straight to saved joint positions without planning, so obstacles never applied to them.
+
+To see the same scene in the **3D SCENE** tab, add the world state store:
+
+```json
+{
+  "name": "fridge-scene",
+  "api": "rdk:service:world_state_store",
+  "model": "viam:pouring-demo:fridge-scene",
+  "attributes": { "cart": "cart" }
+}
+```
+
+It reads the cart's scene once a second. Bottles are amber, tags blue and empty holes grey. It is display only: Viam's motion planner never reads a world state store. Planning gets the same objects through the cart's `WorldState`, so what is drawn is what the planner avoids.
+
 ### Fridge obstacle
 
 The fridge is the same one the salad robots use (`salad1-obstacles` fragment in viam-dev): an `erh:vmodutils:obstacle-open-box`, 1520 wide × 410 long × 250 high, with its frame at the box center. Add it with its real position behind vino1's back wall (x ≈ -200). Don't model the cover as a solid box, because it would block every bottle.
@@ -162,6 +184,8 @@ These work in loop mode too, except `fridge-step` and `fridge-observe`.
 | `{"fridge-hole-pose": {"tag_id": 0, "beverage": "pinot"}}` | Hole poses from the last look. Nothing moves. |
 | `{"fridge-set": {"location": "T0-3", "beverage": "water"}}` | Records what is physically at one location (`"stage"` or a hole). An empty `beverage` means empty. |
 | `{"fridge-restock": {"T0-1": "pinot", "T0-2": ""}}` | Records the inventory after refilling by hand. Holes not listed are left as they are. |
+| `{"fridge-return": true}` | Returns the staged bottle to the fridge as soon as the arms are free (manual or loop mode). |
+| `{"fridge-scene": true}` | The fridge scene (bottles, tags, empty holes) as data. Read by the `fridge-scene` world state store. |
 | `{"fridge-retry": true}` | Clears a fault but keeps the interrupted move, so it is retried. |
 | `{"fridge-clear-fault": true}` | Clears a fault and forgets the interrupted move. Fix the state with `fridge-set` first. |
 | `{"fridge-reset-state": true}` | Back to the configured initial layout. |

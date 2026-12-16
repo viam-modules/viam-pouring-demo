@@ -187,6 +187,7 @@ func (m *Manager) Select(id string) error {
 		if !m.available(s, id) && !inTransit {
 			return fmt.Errorf("%q is not available", id)
 		}
+		s.ReturnRequested = false
 		if s.Staged() == id {
 			s.Desired = ""
 			s.StagedSince = m.now() // a guest just asked for it, keep it out
@@ -222,6 +223,9 @@ func (m *Manager) NeedsWork() bool {
 		return true
 	}
 	if s.Desired != "" && s.Desired != s.Staged() {
+		return true
+	}
+	if s.ReturnRequested && s.Staged() != "" {
 		return true
 	}
 	return m.expired(s)
@@ -276,6 +280,18 @@ func (m *Manager) Step(ctx context.Context, r Robot) (bool, error) {
 			// Drop the request so the worker doesn't retry it forever.
 			_ = m.commit(func(s *State) error { s.Desired = ""; return nil })
 		}
+		return moved, err
+	}
+
+	if s.ReturnRequested {
+		if s.Staged() == "" {
+			return moved, m.commit(func(s *State) error { s.ReturnRequested = false; return nil })
+		}
+		moved = true
+		m.setAction("returning")
+		m.logger.Infof("fridge: returning %q on request", s.Staged())
+		err := m.unstage(ctx, r)
+		_ = m.commit(func(s *State) error { s.ReturnRequested = false; return nil })
 		return moved, err
 	}
 
@@ -732,6 +748,26 @@ func (m *Manager) ClearFault() error {
 	err := m.commit(func(s *State) error {
 		s.Fault = ""
 		s.Transit = nil
+		s.Desired = ""
+		return nil
+	})
+	if err == nil {
+		m.poke()
+	}
+	return err
+}
+
+// RequestReturn asks for the staged bottle to go back to the fridge as soon
+// as the arms are free.
+func (m *Manager) RequestReturn() error {
+	err := m.commit(func(s *State) error {
+		if s.Fault != "" {
+			return fmt.Errorf("fridge needs attention: %s", s.Fault)
+		}
+		if s.Staged() == "" {
+			return fmt.Errorf("nothing is staged")
+		}
+		s.ReturnRequested = true
 		s.Desired = ""
 		return nil
 	})

@@ -248,6 +248,28 @@ func TestTimeoutReturnsBottle(t *testing.T) {
 	expect(t, r.calls, "observe 0", "pick T0-1 red", "carry stage", "release stage")
 }
 
+func TestRequestReturn(t *testing.T) {
+	m, _ := newTestManager(t, testConfig(), filepath.Join(t.TempDir(), "s.json"))
+	r := &fakeRobot{}
+	if err := m.RequestReturn(); err != nil {
+		t.Fatal(err)
+	}
+	if !m.NeedsWork() {
+		t.Fatal("return requested")
+	}
+	if _, err := m.Step(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, r.calls, "observe 0", "pick stage red", "carry T0-4", "release T0-4")
+	s := m.Snapshot()
+	if s.Staged() != "" || s.ReturnRequested || m.NeedsWork() {
+		t.Fatalf("%+v", s)
+	}
+	if err := m.RequestReturn(); err == nil {
+		t.Fatal("nothing staged")
+	}
+}
+
 func TestNegativeTimeoutNeverReturns(t *testing.T) {
 	cfg := testConfig()
 	cfg.StagedTimeoutSec = -1
@@ -582,5 +604,36 @@ func TestHoverPoint(t *testing.T) {
 	st := cfg.StageSpot()
 	if h := cfg.HoverPoint(st, bev); !near(h.Z, 298-35+120) {
 		t.Fatal(h)
+	}
+}
+
+func TestScene(t *testing.T) {
+	m, _ := newTestManager(t, testConfig(), filepath.Join(t.TempDir(), "s.json"))
+	// Before any look, only the staged bottle (stage is always known).
+	sc := m.Scene()
+	if len(sc) != 1 || sc[0].ID != "bottle-stage" || !sc[0].Plan || !near(sc[0].Center.Z, 160) {
+		t.Fatalf("%+v", sc)
+	}
+	if len(m.Scene(Stage)) != 0 {
+		t.Fatal("excluded stage")
+	}
+	if _, _, err := m.Observe(context.Background(), &fakeRobot{}, 0); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]SceneObject{}
+	for _, o := range m.Scene() {
+		got[o.ID] = o
+	}
+	for _, id := range []string{"bottle-stage", "bottle-T0-1", "bottle-T0-2", "bottle-T0-3", "hole-T0-4", "tag-0"} {
+		if _, ok := got[id]; !ok {
+			t.Fatal("missing", id, got)
+		}
+	}
+	if got["hole-T0-4"].Plan || got["tag-0"].Plan || !got["bottle-T0-3"].Plan {
+		t.Fatal("only bottles are planning obstacles")
+	}
+	// water is 250 tall, standing on the floor (z 0)
+	if b := got["bottle-T0-3"]; !near(b.Dims.Z, 250) || !near(b.Center.Z, 125) {
+		t.Fatalf("%+v", b)
 	}
 }
