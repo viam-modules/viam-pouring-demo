@@ -55,7 +55,7 @@
     <section class="content-area pour-only">
       <div class="cam-area">
         <CameraFeed name={pourCamName} partID="xxx" label="Pour Camera">
-          {#snippet effect()}
+          {#snippet pictureOverlay()}
             <PourWave percent={pourPercent} />
           {/snippet}
         </CameraFeed>
