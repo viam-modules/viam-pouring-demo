@@ -39,6 +39,9 @@
     placing: { type: "teal", loading: true },
     waiting: { type: "green", icon: "checkmark--filled" },
     "manual mode": { type: "magenta", icon: "settings" },
+    swapping: { type: "cyan", loading: true },
+    returning: { type: "cyan", loading: true },
+    recovering: { type: "red", loading: true },
   };
 
   $effect(() => {

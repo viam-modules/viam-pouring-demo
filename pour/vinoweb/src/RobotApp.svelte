@@ -5,7 +5,8 @@
   import { Struct } from "@bufbuild/protobuf";
   import MainContent from "./lib/MainContent.svelte";
   import Status from "./lib/status.svelte";
-  import type { SegmentedObject, Joint } from "./lib/types.js";
+  import BeverageMenu from "./lib/BeverageMenu.svelte";
+  import type { SegmentedObject, Joint, FridgeStatus } from "./lib/types.js";
   import { parseVisionCupObjects } from "./lib/parseVisionCups.js";
 
   const CUP_VISION_SERVICE = "cup-detection";
@@ -18,7 +19,10 @@
     | "pouring"
     | "placing"
     | "waiting"
-    | "manual mode";
+    | "manual mode"
+    | "swapping"
+    | "returning"
+    | "recovering";
   let status: StatusKey = $state("standby") as StatusKey;
 
   let objectCount = $state(0);
@@ -35,7 +39,23 @@
     placing: "Placing glass down",
     waiting: "Please enjoy!",
     "manual mode": "Manual mode active",
+    swapping: "Getting your drink from the fridge...",
+    returning: "Chilling the bottle...",
+    recovering: "Recovering the fridge after a restart...",
   };
+
+  // Present only when the cart has a fridge configured.
+  let fridge: FridgeStatus | null = $state(null);
+
+  async function selectBeverage(id: string) {
+    if (!cartClient) throw new Error("not connected");
+    const result = (await cartClient.doCommand(
+      Struct.fromJson({ "select-beverage": id })
+    )) as any;
+    if (result && typeof result === "object" && result.fridge) {
+      fridge = result.fridge as FridgeStatus;
+    }
+  }
 
   // Statuses where the pouring demo is actively running. In any other status
   // (standby, waiting, manual mode) we show the SAM segmenter still images
@@ -218,6 +238,7 @@
               const s = r.status;
               if ((Object.keys(statusMessages) as StatusKey[]).includes(s as StatusKey)) status = s as StatusKey;
             }
+            fridge = r.fridge && typeof r.fridge === "object" ? (r.fridge as FridgeStatus) : null;
           }
         } catch (_) {}
 
@@ -282,7 +303,11 @@
 </script>
 
 <div class="app-container">
-  <aside class="sidebar"></aside>
+  <aside class="sidebar">
+    {#if fridge}
+      <BeverageMenu {fridge} onSelect={selectBeverage} />
+    {/if}
+  </aside>
   <MainContent
     {segmentedObjects}
     {leftJoints}
