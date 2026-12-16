@@ -30,6 +30,11 @@ type Robot interface {
 	Carry(ctx context.Context, to Spot, bev Beverage, others []Occupied) error
 	// Release lowers the bottle into to, opens and backs off upward.
 	Release(ctx context.Context, to Spot, bev Beverage) error
+	// ObserveTag moves the arm to the tile's observe pose and reads its
+	// tag's pose in the world frame several times (Config.TagSampleCount).
+	// It returns the samples in which the tag was seen; the manager checks
+	// and averages them. The gripper may be holding a bottle.
+	ObserveTag(ctx context.Context, tile TileConfig) ([]TagSample, error)
 	// IsHolding reports whether the gripper is holding something.
 	IsHolding(ctx context.Context) (bool, error)
 	// Finish runs after a session of moves, e.g. to park the arm.
@@ -57,6 +62,9 @@ type Manager struct {
 	state  *State
 	action string // what the arm is doing right now, for the UI
 	kick   chan struct{}
+	// session holds the tags looked at in the current fridge session (one
+	// Step or EnsureStaged); each tile is looked at once per session.
+	session map[int]bool
 }
 
 // NewManager loads saved state (or starts from the config) and reconciles it
@@ -237,6 +245,7 @@ func (m *Manager) NextDeadline() time.Time {
 // in the guest's choice, or return an expired bottle. It reports whether it
 // moved anything. Call with the motion lock held.
 func (m *Manager) Step(ctx context.Context, r Robot) (bool, error) {
+	m.newSession()
 	s := m.Snapshot()
 	if s.Fault != "" {
 		return false, nil
@@ -401,8 +410,9 @@ func (m *Manager) others(s *State, except ...string) []Occupied {
 		if bev == "" || skip[name] {
 			continue
 		}
-		spot, ok := m.cfg.Spot(name)
+		spot, ok := m.knownSpot(s, name)
 		if !ok {
+			// A tile never looked at: its bottles can't be avoided yet.
 			continue
 		}
 		out = append(out, Occupied{Spot: spot, Beverage: m.bev(bev)})
@@ -421,10 +431,16 @@ func (m *Manager) move(ctx context.Context, r Robot, from, to string) error {
 	if s.Locations[to] != "" {
 		return fmt.Errorf("%q is occupied by %q", to, s.Locations[to])
 	}
-	fromSpot, ok := m.cfg.Spot(from)
-	if !ok {
-		return fmt.Errorf("unknown location %q", from)
+	// Look at the tiles involved now, while the gripper is empty.
+	fromSpot, err := m.spot(ctx, r, from)
+	if err != nil {
+		return err
 	}
+	toSpot, err := m.spot(ctx, r, to)
+	if err != nil {
+		return err
+	}
+	s = m.Snapshot() // with any new tile looks, for obstacles
 	bev := m.bev(id)
 	m.logger.Infof("fridge: moving %q from %q to %q", id, from, to)
 
@@ -467,17 +483,28 @@ func (m *Manager) move(ctx context.Context, r Robot, from, to string) error {
 	}); err != nil {
 		return err
 	}
-	return m.finishMove(ctx, r)
+	return m.finishMove(ctx, r, &toSpot)
 }
 
 // finishMove carries and releases the bottle of the current transit, which
-// is in the gripper.
-func (m *Manager) finishMove(ctx context.Context, r Robot) error {
+// is in the gripper. to is the destination if already resolved; otherwise
+// (recovery) the last look at its tile is used, or the tile is looked at
+// with the bottle in the gripper.
+func (m *Manager) finishMove(ctx context.Context, r Robot, to *Spot) error {
 	s := m.Snapshot()
 	t := s.Transit
-	toSpot, ok := m.cfg.Spot(t.To)
-	if !ok {
-		return m.fault(fmt.Sprintf("unknown destination %q for %q", t.To, t.Beverage))
+	var toSpot Spot
+	if to != nil {
+		toSpot = *to
+	} else if known, ok := m.knownSpot(s, t.To); ok {
+		toSpot = known
+	} else {
+		m.logger.Warnf("fridge: no earlier look at %q; looking now with the bottle in the gripper", t.To)
+		var err error
+		if toSpot, err = m.spot(ctx, r, t.To); err != nil {
+			return m.fault(fmt.Sprintf("can't locate %q to finish placing %q: %v; the bottle is in the gripper", t.To, t.Beverage, err))
+		}
+		s = m.Snapshot()
 	}
 	bev := m.bev(t.Beverage)
 
@@ -524,14 +551,14 @@ func (m *Manager) recover(ctx context.Context, r Robot) error {
 		}); err != nil {
 			return err
 		}
-		return m.finishMove(ctx, r)
+		return m.finishMove(ctx, r, nil)
 	case holding:
 		// Carrying or releasing: start the carry over; it re-plans from
 		// wherever the arm is.
 		if err := m.commit(func(s *State) error { s.Transit.Phase = PhaseCarrying; return nil }); err != nil {
 			return err
 		}
-		return m.finishMove(ctx, r)
+		return m.finishMove(ctx, r, nil)
 	case t.Phase == PhasePicking:
 		return m.commit(func(s *State) error { s.Transit = nil; return nil })
 	case t.Phase == PhaseReleasing:
@@ -553,10 +580,130 @@ func (m *Manager) fault(msg string) error {
 	return errors.New(msg)
 }
 
+func (m *Manager) newSession() {
+	m.mu.Lock()
+	m.session = map[int]bool{}
+	m.mu.Unlock()
+}
+
+// knownSpot resolves a location without moving: the stage, or a hole of a
+// tile that has been looked at before (however long ago).
+func (m *Manager) knownSpot(s *State, name string) (Spot, bool) {
+	if name == Stage {
+		return m.cfg.StageSpot(), true
+	}
+	tagID, hole, ok := ParseHoleName(name)
+	if !ok || !m.cfg.isSlot(name) {
+		return Spot{}, false
+	}
+	obs, ok := s.Tiles[fmt.Sprint(tagID)]
+	if !ok {
+		return Spot{}, false
+	}
+	spot, err := m.cfg.HoleSpot(obs, hole)
+	return spot, err == nil
+}
+
+// spot resolves a location, looking at the hole's tile if its last look is
+// not from this session or within tag_cache_sec.
+func (m *Manager) spot(ctx context.Context, r Robot, name string) (Spot, error) {
+	if name == Stage {
+		return m.cfg.StageSpot(), nil
+	}
+	tagID, hole, ok := ParseHoleName(name)
+	if !ok || !m.cfg.isSlot(name) {
+		return Spot{}, fmt.Errorf("unknown location %q", name)
+	}
+	obs, err := m.observe(ctx, r, tagID, false)
+	if err != nil {
+		return Spot{}, err
+	}
+	return m.cfg.HoleSpot(obs, hole)
+}
+
+func (m *Manager) observe(ctx context.Context, r Robot, tagID int, force bool) (TileObservation, error) {
+	key := fmt.Sprint(tagID)
+	if !force {
+		s := m.Snapshot()
+		m.mu.Lock()
+		inSession := m.session[tagID]
+		m.mu.Unlock()
+		if obs, ok := s.Tiles[key]; ok {
+			age := m.now().Sub(obs.Time)
+			if inSession || (m.cfg.TagCacheSec > 0 && age <= time.Duration(m.cfg.TagCacheSec*float64(time.Second))) {
+				return obs, nil
+			}
+		}
+	}
+	tile, ok := m.cfg.Tile(tagID)
+	if !ok {
+		return TileObservation{}, fmt.Errorf("no tile with tag %d", tagID)
+	}
+	m.mu.Lock()
+	prev := m.action
+	m.mu.Unlock()
+	m.setAction("looking")
+	defer m.setAction(prev)
+	samples, err := r.ObserveTag(ctx, tile)
+	if err != nil {
+		return TileObservation{}, fmt.Errorf("looking at tag %d: %w", tagID, err)
+	}
+	obs, err := m.cfg.CombineSamples(tagID, samples, m.now())
+	if err != nil {
+		return TileObservation{}, err
+	}
+	m.logger.Infof("fridge: tag %d at (%.1f, %.1f, %.1f) mm, %d samples, spread %.2f mm, tilt %.1f deg",
+		tagID, obs.Pos.X, obs.Pos.Y, obs.Pos.Z, obs.Samples, obs.SpreadMm, obs.TiltDeg)
+	if err := m.commit(func(s *State) error {
+		if s.Tiles == nil {
+			s.Tiles = map[string]TileObservation{}
+		}
+		s.Tiles[key] = obs
+		return nil
+	}); err != nil {
+		return TileObservation{}, err
+	}
+	m.mu.Lock()
+	if m.session == nil {
+		m.session = map[int]bool{}
+	}
+	m.session[tagID] = true
+	m.mu.Unlock()
+	return obs, nil
+}
+
+// Observe looks at a tile's tag now (operator command) and returns the
+// look and its hole spots. Call with the motion lock held.
+func (m *Manager) Observe(ctx context.Context, r Robot, tagID int) (TileObservation, []Spot, error) {
+	m.newSession()
+	obs, err := m.observe(ctx, r, tagID, true)
+	if err != nil {
+		return obs, nil, err
+	}
+	return obs, m.HoleSpots(obs), nil
+}
+
+// HoleSpots are the spots of every hole of an observed tile.
+func (m *Manager) HoleSpots(obs TileObservation) []Spot {
+	out := []Spot{}
+	for h := 1; h <= m.cfg.HoleCount(); h++ {
+		if sp, err := m.cfg.HoleSpot(obs, h); err == nil {
+			out = append(out, sp)
+		}
+	}
+	return out
+}
+
+// LastObservation is the last look at a tile, if any.
+func (m *Manager) LastObservation(tagID int) (TileObservation, bool) {
+	obs, ok := m.Snapshot().Tiles[fmt.Sprint(tagID)]
+	return obs, ok
+}
+
 // SetLocation is the operator override: it records what is physically at a
 // location ("" for empty).
 func (m *Manager) SetLocation(name, id string) error {
-	if _, ok := m.cfg.Spot(name); !ok {
+	if name != Stage && !m.cfg.isSlot(name) {
 		return fmt.Errorf("unknown location %q", name)
 	}
 	if id != "" {
@@ -687,6 +834,17 @@ func (m *Manager) Status() map[string]interface{} {
 			rem = 0
 		}
 		out["staged_seconds_left"] = rem
+	}
+	if len(s.Tiles) > 0 {
+		tiles := map[string]interface{}{}
+		for k, o := range s.Tiles {
+			tiles[k] = map[string]interface{}{
+				"age_sec":   m.now().Sub(o.Time).Seconds(),
+				"spread_mm": o.SpreadMm,
+				"tilt_deg":  o.TiltDeg,
+			}
+		}
+		out["tiles"] = tiles
 	}
 	if s.Transit != nil {
 		out["transit"] = map[string]interface{}{

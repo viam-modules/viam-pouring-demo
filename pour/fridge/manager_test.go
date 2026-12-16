@@ -18,11 +18,13 @@ func (l testLogger) Warnf(f string, a ...interface{})  { l.t.Logf("WARN "+f, a..
 func (l testLogger) Errorf(f string, a ...interface{}) { l.t.Logf("ERROR "+f, a...) }
 
 type fakeRobot struct {
-	calls    []string
-	holding  bool
-	pickErr  error
-	carryErr error
-	finishes int
+	calls      []string
+	holding    bool
+	pickErr    error
+	carryErr   error
+	finishes   int
+	observes   int
+	observeErr error
 }
 
 func (r *fakeRobot) Pick(ctx context.Context, from Spot, bev Beverage, others []Occupied) error {
@@ -51,10 +53,28 @@ func (r *fakeRobot) Release(ctx context.Context, to Spot, bev Beverage) error {
 }
 
 func (r *fakeRobot) IsHolding(ctx context.Context) (bool, error) { return r.holding, nil }
-func (r *fakeRobot) Finish(ctx context.Context) error            { r.finishes++; return nil }
 
-// testConfig is a 4x1 grid: holes R1C1..R4C1 at world y = 100..400,
-// x = -300.
+// flatTag is a tag lying face up, read with its top toward world +y: tag x
+// along world +x, tag y (down as read) along world -y, tag z (into the tag)
+// along world -z.
+var flatTag = [3][3]float64{{1, 0, 0}, {0, -1, 0}, {0, 0, -1}}
+
+func (r *fakeRobot) ObserveTag(ctx context.Context, tile TileConfig) ([]TagSample, error) {
+	r.calls = append(r.calls, fmt.Sprintf("observe %d", tile.TagID))
+	r.observes++
+	if r.observeErr != nil {
+		return nil, r.observeErr
+	}
+	out := []TagSample{}
+	for i := 0; i < 5; i++ {
+		out = append(out, TagSample{Pos: Point{-300, 250, 165.1}, R: flatTag})
+	}
+	return out, nil
+}
+func (r *fakeRobot) Finish(ctx context.Context) error { r.finishes++; return nil }
+
+// testConfig has one tile, tag 0, whose tag the fake robot sees at
+// (-300, 250, 165.1) in the world, axis-aligned: holes T0-1..T0-4.
 func testConfig() *Config {
 	return &Config{
 		Beverages: []BeverageConfig{
@@ -62,16 +82,11 @@ func testConfig() *Config {
 			{ID: "white", Name: "Sauvignon Blanc"},
 			{ID: "water", Name: "Water", BottleHeightMm: 250},
 		},
-		Grid: GridConfig{
-			Plate:      PlateFrame{X: -300, Y: 0},
-			FirstHole:  XY{X: 0, Y: 100},
-			Rows:       4,
-			Cols:       1,
-			RowPitchMm: 100,
-			ColPitchMm: 100,
-		},
-		Layout: map[string]string{"R1C1": "red", "R2C1": "white", "R3C1": "water"},
-		Stage:  StageConfig{X: -100, Y: 500, Beverage: "red"},
+		Tiles:                []TileConfig{{TagID: 0, ObservePose: PoseConfig{X: -300, Y: 250, Z: 600}}},
+		CoverTopAboveFloorMm: 165.1,
+		TagTracker:           "tags",
+		Layout:               map[string]string{"T0-1": "red", "T0-2": "white", "T0-3": "water"},
+		Stage:                StageConfig{X: -100, Y: 500, Beverage: "red"},
 	}
 }
 
@@ -108,7 +123,7 @@ func TestInitialStatePersisted(t *testing.T) {
 	}
 	// reload keeps it
 	m2, _ := newTestManager(t, testConfig(), path)
-	if m2.Snapshot().Locations["R2C1"] != "white" {
+	if m2.Snapshot().Locations["T0-2"] != "white" {
 		t.Fatal(m2.Snapshot().Locations)
 	}
 }
@@ -128,21 +143,23 @@ func TestSwapReturnsStagedThenStagesChoice(t *testing.T) {
 		t.Fatal(moved, err)
 	}
 	// Initial staged red had no StagedFrom, so it goes to the first empty slot.
+	// The tile is looked at once for the whole swap.
 	expect(t, r.calls,
-		"pick stage red", "carry R4C1", "release R4C1",
-		"pick R2C1 white", "carry stage", "release stage")
+		"observe 0",
+		"pick stage red", "carry T0-4", "release T0-4",
+		"pick T0-2 white", "carry stage", "release stage")
 	s := m.Snapshot()
-	if s.Staged() != "white" || s.StagedFrom != "R2C1" || s.Desired != "" || s.Transit != nil {
+	if s.Staged() != "white" || s.StagedFrom != "T0-2" || s.Desired != "" || s.Transit != nil {
 		t.Fatalf("%+v", s)
 	}
-	if s.Locations["R4C1"] != "red" || s.Locations["R2C1"] != "" {
+	if s.Locations["T0-4"] != "red" || s.Locations["T0-2"] != "" {
 		t.Fatal(s.Locations)
 	}
 	if r.finishes != 1 {
 		t.Fatal("finish", r.finishes)
 	}
 
-	// Next swap returns white to R2C1, where it came from.
+	// Next swap returns white to T0-2, where it came from.
 	r.calls = nil
 	if err := m.Select("water"); err != nil {
 		t.Fatal(err)
@@ -150,9 +167,11 @@ func TestSwapReturnsStagedThenStagesChoice(t *testing.T) {
 	if _, err := m.Step(context.Background(), r); err != nil {
 		t.Fatal(err)
 	}
+	// A new session looks again.
 	expect(t, r.calls,
-		"pick stage white", "carry R2C1", "release R2C1",
-		"pick R3C1 water", "carry stage", "release stage")
+		"observe 0",
+		"pick stage white", "carry T0-2", "release T0-2",
+		"pick T0-3 water", "carry stage", "release stage")
 	if m.NeedsWork() {
 		t.Fatal("no more work expected")
 	}
@@ -178,7 +197,7 @@ func TestSelectStagedIsNoop(t *testing.T) {
 
 func TestSelectUnavailable(t *testing.T) {
 	m, _ := newTestManager(t, testConfig(), filepath.Join(t.TempDir(), "s.json"))
-	if err := m.SetLocation("R2C1", ""); err != nil {
+	if err := m.SetLocation("T0-2", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Select("white"); err == nil {
@@ -212,7 +231,7 @@ func TestTimeoutReturnsBottle(t *testing.T) {
 	if _, err := m.Step(context.Background(), r); err != nil {
 		t.Fatal(err)
 	}
-	expect(t, r.calls, "pick stage red", "carry R4C1", "release R4C1")
+	expect(t, r.calls, "observe 0", "pick stage red", "carry T0-4", "release T0-4")
 	s := m.Snapshot()
 	if s.Staged() != "" || s.LastServed != "red" {
 		t.Fatalf("%+v", s)
@@ -226,7 +245,7 @@ func TestTimeoutReturnsBottle(t *testing.T) {
 	if err := m.EnsureStaged(context.Background(), r); err != nil {
 		t.Fatal(err)
 	}
-	expect(t, r.calls, "pick R1C1 red", "carry stage", "release stage")
+	expect(t, r.calls, "observe 0", "pick T0-1 red", "carry stage", "release stage")
 }
 
 func TestNegativeTimeoutNeverReturns(t *testing.T) {
@@ -252,8 +271,8 @@ func TestRecoverCarryingHolding(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.json")
 	writeState(t, path, func(s *State) {
 		s.Locations[Stage] = ""
-		s.Locations["R2C1"] = ""
-		s.Transit = &Transit{Beverage: "white", From: "R2C1", To: Stage, Phase: PhaseCarrying}
+		s.Locations["T0-2"] = ""
+		s.Transit = &Transit{Beverage: "white", From: "T0-2", To: Stage, Phase: PhaseCarrying}
 	})
 	m, _ := newTestManager(t, testConfig(), path)
 	r := &fakeRobot{holding: true}
@@ -273,7 +292,7 @@ func TestRecoverPickingNotHolding(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.json")
 	writeState(t, path, func(s *State) {
 		s.Locations[Stage] = ""
-		s.Transit = &Transit{Beverage: "white", From: "R2C1", To: Stage, Phase: PhasePicking}
+		s.Transit = &Transit{Beverage: "white", From: "T0-2", To: Stage, Phase: PhasePicking}
 	})
 	m, _ := newTestManager(t, testConfig(), path)
 	r := &fakeRobot{}
@@ -281,7 +300,7 @@ func TestRecoverPickingNotHolding(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(t, r.calls)
-	if s := m.Snapshot(); s.Locations["R2C1"] != "white" || s.Transit != nil {
+	if s := m.Snapshot(); s.Locations["T0-2"] != "white" || s.Transit != nil {
 		t.Fatalf("%+v", s)
 	}
 }
@@ -290,7 +309,7 @@ func TestRecoverPickingHolding(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.json")
 	writeState(t, path, func(s *State) {
 		s.Locations[Stage] = ""
-		s.Transit = &Transit{Beverage: "white", From: "R2C1", To: Stage, Phase: PhasePicking}
+		s.Transit = &Transit{Beverage: "white", From: "T0-2", To: Stage, Phase: PhasePicking}
 	})
 	m, _ := newTestManager(t, testConfig(), path)
 	r := &fakeRobot{holding: true}
@@ -298,7 +317,7 @@ func TestRecoverPickingHolding(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(t, r.calls, "carry stage", "release stage")
-	if s := m.Snapshot(); s.Locations["R2C1"] != "" || s.Staged() != "white" {
+	if s := m.Snapshot(); s.Locations["T0-2"] != "" || s.Staged() != "white" {
 		t.Fatalf("%+v", s)
 	}
 }
@@ -307,14 +326,14 @@ func TestRecoverReleasingNotHolding(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.json")
 	writeState(t, path, func(s *State) {
 		s.Locations[Stage] = ""
-		s.Locations["R1C1"] = ""
-		s.Transit = &Transit{Beverage: "red", From: Stage, To: "R1C1", Phase: PhaseReleasing}
+		s.Locations["T0-1"] = ""
+		s.Transit = &Transit{Beverage: "red", From: Stage, To: "T0-1", Phase: PhaseReleasing}
 	})
 	m, _ := newTestManager(t, testConfig(), path)
 	if _, err := m.Step(context.Background(), &fakeRobot{}); err != nil {
 		t.Fatal(err)
 	}
-	if s := m.Snapshot(); s.Locations["R1C1"] != "red" || s.Transit != nil {
+	if s := m.Snapshot(); s.Locations["T0-1"] != "red" || s.Transit != nil {
 		t.Fatalf("%+v", s)
 	}
 }
@@ -323,8 +342,8 @@ func TestRecoverCarryingLostFaults(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.json")
 	writeState(t, path, func(s *State) {
 		s.Locations[Stage] = ""
-		s.Locations["R1C1"] = ""
-		s.Transit = &Transit{Beverage: "red", From: Stage, To: "R1C1", Phase: PhaseCarrying}
+		s.Locations["T0-1"] = ""
+		s.Transit = &Transit{Beverage: "red", From: Stage, To: "T0-1", Phase: PhaseCarrying}
 	})
 	m, _ := newTestManager(t, testConfig(), path)
 	if _, err := m.Step(context.Background(), &fakeRobot{}); err == nil {
@@ -336,8 +355,8 @@ func TestRecoverCarryingLostFaults(t *testing.T) {
 	if err := m.Select("white"); err == nil {
 		t.Fatal("select should fail while faulted")
 	}
-	// Operator found it and put it in R1C1.
-	if err := m.SetLocation("R1C1", "red"); err != nil {
+	// Operator found it and put it in T0-1.
+	if err := m.SetLocation("T0-1", "red"); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.ClearFault(); err != nil {
@@ -358,7 +377,7 @@ func TestRecoverCarryingLostFaults(t *testing.T) {
 func TestPickNothingMarksEmpty(t *testing.T) {
 	m, _ := newTestManager(t, testConfig(), filepath.Join(t.TempDir(), "s.json"))
 	r := &fakeRobot{}
-	// Clear the stage so only the pick from R2C1 happens.
+	// Clear the stage so only the pick from T0-2 happens.
 	if err := m.SetLocation(Stage, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +389,7 @@ func TestPickNothingMarksEmpty(t *testing.T) {
 		t.Fatal("expected error")
 	}
 	s := m.Snapshot()
-	if s.Locations["R2C1"] != "" || s.Transit != nil || s.Desired != "" || s.Fault != "" {
+	if s.Locations["T0-2"] != "" || s.Transit != nil || s.Desired != "" || s.Fault != "" {
 		t.Fatalf("%+v", s)
 	}
 }
@@ -385,7 +404,7 @@ func TestPickPlanFailureLeavesBottle(t *testing.T) {
 		t.Fatal("expected error")
 	}
 	s := m.Snapshot()
-	if s.Staged() != "red" || s.Locations["R2C1"] != "white" || s.Transit != nil || s.Fault != "" {
+	if s.Staged() != "red" || s.Locations["T0-2"] != "white" || s.Transit != nil || s.Fault != "" {
 		t.Fatalf("%+v", s)
 	}
 }
@@ -409,44 +428,71 @@ func TestReconcile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.json")
 	writeState(t, path, func(s *State) {
 		s.Locations["OLD"] = "red"
-		s.Locations["R1C1"] = ""
+		s.Locations["T0-1"] = ""
+		s.Tiles = map[string]TileObservation{"0": {TagID: 0}, "7": {TagID: 7}}
 	})
 	cfg := testConfig()
-	cfg.Grid.Cols = 2
-	cfg.Layout["R1C2"] = "white"
+	cfg.Tiles = append(cfg.Tiles, TileConfig{TagID: 1})
+	cfg.Layout["T1-2"] = "white"
 	m, _ := newTestManager(t, cfg, path)
 	s := m.Snapshot()
 	if _, ok := s.Locations["OLD"]; ok {
 		t.Fatal("OLD should be dropped")
 	}
-	if s.Locations["R1C2"] != "white" || s.Locations["R2C2"] != "" || s.Locations["R1C1"] != "" {
+	if s.Locations["T1-2"] != "white" || s.Locations["T1-1"] != "" || s.Locations["T0-1"] != "" {
 		t.Fatal(s.Locations)
+	}
+	if _, ok := s.Tiles["7"]; ok {
+		t.Fatal("look at an unconfigured tile should be dropped")
+	}
+	if _, ok := s.Tiles["0"]; !ok {
+		t.Fatal("look at tile 0 should be kept")
 	}
 }
 
 func TestValidate(t *testing.T) {
 	cfg := testConfig()
-	cfg.Layout["R9C1"] = "red"
+	cfg.Layout["T3-1"] = "red"
 	if err := cfg.Validate(320); err == nil {
-		t.Fatal("layout hole outside the grid")
+		t.Fatal("layout hole on a tile that doesn't exist")
 	}
 	cfg = testConfig()
-	cfg.Grid.HoleDiameterMm = 70
+	cfg.Layout["T0-5"] = "red"
 	if err := cfg.Validate(320); err == nil {
-		t.Fatal("bottle wider than hole")
+		t.Fatal("layout hole 5 doesn't exist")
 	}
 	cfg = testConfig()
-	cfg.Grid.DisabledHoles = []string{"R2C1"}
-	delete(cfg.Layout, "R2C1")
+	cfg.Tiles[0].DisabledHoles = []int{2}
+	delete(cfg.Layout, "T0-2")
 	if err := cfg.Validate(320); err != nil {
 		t.Fatal(err)
 	}
-	cfg.Layout["R2C1"] = "white"
+	cfg.Layout["T0-2"] = "white"
 	if err := cfg.Validate(320); err == nil {
 		t.Fatal("layout uses a disabled hole")
 	}
 	cfg = testConfig()
-	cfg.Layout["R2C1"] = "rose"
+	cfg.Tiles = append(cfg.Tiles, TileConfig{TagID: 0})
+	if err := cfg.Validate(320); err == nil {
+		t.Fatal("duplicate tag")
+	}
+	cfg = testConfig()
+	cfg.Tiles[0].TagID = 35
+	if err := cfg.Validate(320); err == nil {
+		t.Fatal("not a tag25h9 id")
+	}
+	cfg = testConfig()
+	cfg.TagTracker = ""
+	if err := cfg.Validate(320); err == nil {
+		t.Fatal("needs a tracker")
+	}
+	cfg = testConfig()
+	cfg.CoverTopAboveFloorMm = 0
+	if err := cfg.Validate(320); err == nil {
+		t.Fatal("needs cover height")
+	}
+	cfg = testConfig()
+	cfg.Layout["T0-2"] = "rose"
 	if err := cfg.Validate(320); err == nil {
 		t.Fatal("unknown beverage")
 	}
@@ -458,7 +504,7 @@ func TestValidate(t *testing.T) {
 
 func TestStatus(t *testing.T) {
 	m, _ := newTestManager(t, testConfig(), filepath.Join(t.TempDir(), "s.json"))
-	if err := m.SetLocation("R3C1", ""); err != nil {
+	if err := m.SetLocation("T0-3", ""); err != nil {
 		t.Fatal(err)
 	}
 	st := m.Status()
@@ -496,31 +542,45 @@ func TestRetryKeepsTransit(t *testing.T) {
 	if _, err := m.Step(context.Background(), r); err != nil {
 		t.Fatal(err)
 	}
-	// Red goes on to R4C1 from where the carry failed; white was not swapped
+	// Red goes on to T0-4 from where the carry failed; white was not swapped
 	// in because the failed request was dropped.
-	expect(t, r.calls, "carry R4C1", "release R4C1")
+	expect(t, r.calls, "carry T0-4", "release T0-4")
 	s := m.Snapshot()
-	if s.Locations["R4C1"] != "red" || s.Staged() != "" || s.Fault != "" {
+	if s.Locations["T0-4"] != "red" || s.Staged() != "" || s.Fault != "" {
 		t.Fatalf("%+v", s)
 	}
 }
 
 func TestHoverPoint(t *testing.T) {
 	cfg := testConfig()
-	spot, _ := cfg.Spot("R1C1")
-	bev := Beverage{BottleHeightMm: 320}
-	if g := cfg.GripPoint(spot, bev); g.Z != 320-35 {
+	obs := TileObservation{TagID: 0, Pos: Point{-300, 250, 165.1}, R: flatTag}
+	spot, err := cfg.HoleSpot(obs, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bev := Beverage{BottleHeightMm: 298}
+	if g := cfg.GripPoint(spot, bev); !near(g.Z, 298-35) {
 		t.Fatal(g)
 	}
-	if h := cfg.HoverPoint(spot, bev); h.Z != 320-35+120 {
+	// Base must clear the cover (165.1) by 20: 185.1 + 298 - 35 = 448.1,
+	// above the plain approach (263 + 120 = 383).
+	if h := cfg.HoverPoint(spot, bev); !near(h.Z, 165.1+20+298-35) {
 		t.Fatal(h)
 	}
-	cfg.MinCarryBaseZ = 300 // fridge walls 250 + margin
-	if h := cfg.HoverPoint(spot, bev); h.Z != 300+320-35 {
+	// Fridge walls 250 high: clear those instead.
+	cfg.WallTopAboveFloorMm = 250
+	spot, _ = cfg.HoleSpot(obs, 1)
+	if h := cfg.HoverPoint(spot, bev); !near(h.Z, 250+20+298-35) {
 		t.Fatal(h)
 	}
-	cfg.MinCarryBaseZ = 50 // lower than the approach already gives
-	if h := cfg.HoverPoint(spot, bev); h.Z != 320-35+120 {
+	cfg.MinCarryBaseZ = 400
+	if h := cfg.HoverPoint(spot, bev); !near(h.Z, 400+298-35) {
+		t.Fatal(h)
+	}
+	// The stage only needs the approach height.
+	cfg.MinCarryBaseZ = 0
+	st := cfg.StageSpot()
+	if h := cfg.HoverPoint(st, bev); !near(h.Z, 298-35+120) {
 		t.Fatal(h)
 	}
 }

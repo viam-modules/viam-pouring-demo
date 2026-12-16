@@ -1,7 +1,12 @@
 // Package fridge tracks the bottles in the refrigerated rack behind the wine
 // cart and which one is staged at the vending location, and decides which
 // bottle moves the cart has to make. It has no robot dependencies: the arm
-// work is done by an implementation of Robot.
+// and camera work is done by an implementation of Robot.
+//
+// The fridge cover is made of tiles. Each tile has an AprilTag (tag25h9) at
+// its center and bottle holes at fixed offsets from the tag. Hole positions
+// are never configured directly: they come from looking at the tile's tag
+// (see Config.HoleSpot).
 package fridge
 
 import (
@@ -11,30 +16,77 @@ import (
 )
 
 // Stage is the location name of the fixed vending position the bottle arm
-// grabs the bottle from. Slot names may not use it.
+// grabs the bottle from.
 const Stage = "stage"
+
+// MaxTagID is the highest tag25h9 ID.
+const MaxTagID = 34
 
 const (
 	defaultStagedTimeout     = 15 * time.Minute
 	defaultNeckGripFromTopMm = 35
 	defaultApproachMm        = 120
+	defaultCarryClearanceMm  = 20
 	defaultPlaceDropMm       = 3
 	defaultBottleWidthMm     = 80
+	defaultTagSamples        = 5
+	defaultMaxTagTiltDeg     = 10
+	defaultMaxTagSpreadMm    = 3
 )
+
+// DefaultHoleOffsets are the four holes of the 9 x 12 in cover tile, in mm
+// from the tag center in the tag's frame: x to the right and y down as the
+// tag reads (the tile SVG's axes). Holes are numbered 1-4: top-left,
+// top-right, bottom-left, bottom-right.
+var DefaultHoleOffsets = []XY{
+	{X: -57.15, Y: -66.675},
+	{X: 57.15, Y: -66.675},
+	{X: -57.15, Y: 66.675},
+	{X: 57.15, Y: 66.675},
+}
 
 // Config is the "fridge" attribute of the vinocart service.
 type Config struct {
 	// Beverages are the options shown to guests.
 	Beverages []BeverageConfig `json:"beverages"`
 
-	// Grid is the CNC'd fridge cover: a grid of circular holes, one bottle
-	// per hole. It is the only source of fridge slot positions; see
-	// HoleCenter.
-	Grid GridConfig `json:"grid"`
+	// Tiles are the cover tiles in use, each found by its AprilTag.
+	Tiles []TileConfig `json:"tiles"`
+
+	// HoleOffsetsMm are the hole centers relative to a tile's tag, in the
+	// tag's frame (x right, y down as the tag reads). Defaults to
+	// DefaultHoleOffsets.
+	HoleOffsetsMm []XY `json:"hole_offsets_mm,omitempty"`
+
+	// CoverTopAboveFloorMm is the height of the cover's top surface (where
+	// the tags are) above the fridge floor the bottles stand on.
+	CoverTopAboveFloorMm float64 `json:"cover_top_above_floor_mm"`
+
+	// WallTopAboveFloorMm is the height of the fridge walls above its
+	// floor. Bottles are lifted until their base clears the higher of the
+	// cover and the walls before they are carried.
+	WallTopAboveFloorMm float64 `json:"wall_top_above_floor_mm,omitempty"`
+
+	// TagTracker is a pose tracker (viam:apriltag:pose_tracker, tag25h9)
+	// on a camera mounted on the fridge arm.
+	TagTracker string `json:"tag_tracker"`
+
+	// TagSamples is how many tag poses are read and averaged per look.
+	// Default 5.
+	TagSamples int `json:"tag_samples,omitempty"`
+	// MaxTagTiltDeg rejects tag poses whose normal is further than this from
+	// vertical. Default 10.
+	MaxTagTiltDeg float64 `json:"max_tag_tilt_deg,omitempty"`
+	// MaxTagSpreadMm rejects a look whose samples disagree by more than this.
+	// Default 3.
+	MaxTagSpreadMm float64 `json:"max_tag_spread_mm,omitempty"`
+	// TagCacheSec reuses a tile's last look for this long. With 0 (default)
+	// a tile is looked at once per fridge session (one swap, one return).
+	TagCacheSec float64 `json:"tag_cache_sec,omitempty"`
 
 	// Layout is what each hole holds the first time the module runs (no
 	// saved state yet) and after fridge-reset-state, keyed by hole name
-	// ("R1C1"). Holes not listed start empty.
+	// ("T0-1"). Holes not listed start empty.
 	Layout map[string]string `json:"layout,omitempty"`
 
 	// Stage is where the vending bottle stands; it must match where the
@@ -54,13 +106,12 @@ type Config struct {
 	// before it moves straight down.
 	ApproachClearanceMm float64 `json:"approach_clearance_mm,omitempty"`
 
-	// MinCarryBaseZ is the world Z (mm) the bottom of a gripped bottle must be
-	// lifted above before it is carried, so bottles come straight up out of
-	// their holes. Defaults to grid.cover_top_z + carry_clearance_mm.
+	// MinCarryBaseZ overrides, as an absolute world Z, how high the bottom of
+	// a gripped bottle is lifted before it is carried.
 	MinCarryBaseZ float64 `json:"min_carry_base_z,omitempty"`
 
-	// CarryClearanceMm is how far above the cover the bottle's base is
-	// lifted. Default 20.
+	// CarryClearanceMm is how far above the cover/walls (or the stage
+	// surface) the bottle's base is lifted. Default 20.
 	CarryClearanceMm float64 `json:"carry_clearance_mm,omitempty"`
 
 	// PlaceDropMm is how far above resting height the bottle is released.
@@ -83,10 +134,9 @@ type Config struct {
 	// allowed to touch them while it grips at the stage.
 	StageObstacleFrames []string `json:"stage_obstacle_frames,omitempty"`
 
-	// PostPositions are arm-position-saver steps (same shape as a positions
-	// step) run after a fridge session so the arm ends somewhere the demo's
-	// saved joint moves can start from.
-	PostPositions [][]string `json:"post_positions,omitempty"`
+	// ParkPose, if set, is a gripper pose (world frame) the arm moves to,
+	// with motion planning, after each fridge session.
+	ParkPose *PoseConfig `json:"park_pose,omitempty"`
 
 	// StateFile overrides where state is saved. By default it is
 	// $VIAM_MODULE_DATA/fridge-state.json.
@@ -103,117 +153,35 @@ type BeverageConfig struct {
 	BottleHeightMm float64 `json:"bottle_height_mm,omitempty"`
 }
 
-// PlateFrame places the cover plate's coordinate system in the world: the
-// plate origin's world X/Y (mm) and the plate's rotation about world Z. Use
-// the same origin and axes as the plate's CAD drawing, so hole coordinates
-// can be copied from it.
-type PlateFrame struct {
+// TileConfig is one cover tile.
+type TileConfig struct {
+	TagID int `json:"tag_id"`
+	// ObservePose is the fridge gripper's pose (world frame) from which the
+	// arm camera sees this tile's tag, ideally from straight above at
+	// 300-500 mm. Find it by jogging the arm.
+	ObservePose PoseConfig `json:"observe_pose"`
+	// DisabledHoles are 1-based hole numbers never used.
+	DisabledHoles []int `json:"disabled_holes,omitempty"`
+}
+
+// PoseConfig is a world-frame pose: position in mm and an orientation
+// vector in degrees. With no orientation it points straight down.
+type PoseConfig struct {
 	X        float64 `json:"x"`
 	Y        float64 `json:"y"`
-	ThetaDeg float64 `json:"theta_deg,omitempty"`
+	Z        float64 `json:"z"`
+	OX       float64 `json:"o_x,omitempty"`
+	OY       float64 `json:"o_y,omitempty"`
+	OZ       float64 `json:"o_z,omitempty"`
+	ThetaDeg float64 `json:"theta,omitempty"`
 }
 
-// XY is a position in plate coordinates (mm).
-type XY struct {
-	X float64 `json:"x"`
-	Y float64 `json:"y"`
-}
-
-// GridConfig describes the holes in the fridge cover. Holes are named
-// "R<row>C<col>", 1-based. Columns step along the plate's +X axis and rows
-// along its +Y axis, starting from FirstHole.
-type GridConfig struct {
-	Plate PlateFrame `json:"plate"`
-	// FirstHole is the center of hole R1C1 in plate coordinates.
-	FirstHole XY `json:"first_hole"`
-
-	Rows       int     `json:"rows"`
-	Cols       int     `json:"cols"`
-	ColPitchMm float64 `json:"col_pitch_mm"`
-	RowPitchMm float64 `json:"row_pitch_mm"`
-	// EvenRowOffsetMm shifts rows 2, 4, ... along +X, for a staggered
-	// (hexagonal) pattern. 0 for a square grid.
-	EvenRowOffsetMm float64 `json:"even_row_offset_mm,omitempty"`
-
-	// HoleDiameterMm is checked against bottle_width_mm.
-	HoleDiameterMm float64 `json:"hole_diameter_mm,omitempty"`
-
-	// BottleBaseZ is the world Z of the fridge floor the bottles stand on.
-	BottleBaseZ float64 `json:"bottle_base_z"`
-	// CoverTopZ is the world Z of the cover's top surface.
-	CoverTopZ float64 `json:"cover_top_z"`
-
-	// DisabledHoles are holes never used (unreachable, blocked, ...).
-	DisabledHoles []string `json:"disabled_holes,omitempty"`
-}
-
-// HoleName is the name of the hole at a 1-based row and column.
-func HoleName(row, col int) string {
-	return fmt.Sprintf("R%dC%d", row, col)
-}
-
-// ParseHoleName is the inverse of HoleName.
-func ParseHoleName(name string) (row, col int, ok bool) {
-	var extra string
-	n, _ := fmt.Sscanf(name+" .", "R%dC%d %s", &row, &col, &extra)
-	if n != 3 || extra != "." || HoleName(row, col) != name {
-		return 0, 0, false
+// Orientation returns the orientation vector, defaulting to straight down.
+func (p PoseConfig) Orientation() (ox, oy, oz, theta float64) {
+	if p.OX == 0 && p.OY == 0 && p.OZ == 0 {
+		return 0, 0, -1, p.ThetaDeg
 	}
-	return row, col, true
-}
-
-// HoleCenterOnPlate is a hole's center in plate coordinates.
-func (g *GridConfig) HoleCenterOnPlate(row, col int) XY {
-	x := g.FirstHole.X + float64(col-1)*g.ColPitchMm
-	if row%2 == 0 {
-		x += g.EvenRowOffsetMm
-	}
-	return XY{X: x, Y: g.FirstHole.Y + float64(row-1)*g.RowPitchMm}
-}
-
-// HoleCenter is the one place fridge positions come from: the world X/Y of
-// the hole at a 1-based row and column, at the fridge floor (BottleBaseZ),
-// where a bottle in that hole stands.
-func (g *GridConfig) HoleCenter(row, col int) (Point, error) {
-	if row < 1 || row > g.Rows || col < 1 || col > g.Cols {
-		return Point{}, fmt.Errorf("hole %s is outside the %dx%d grid", HoleName(row, col), g.Rows, g.Cols)
-	}
-	p := g.HoleCenterOnPlate(row, col)
-	th := g.Plate.ThetaDeg * math.Pi / 180
-	sin, cos := math.Sincos(th)
-	return Point{
-		X: g.Plate.X + p.X*cos - p.Y*sin,
-		Y: g.Plate.Y + p.X*sin + p.Y*cos,
-		Z: g.BottleBaseZ,
-	}, nil
-}
-
-func (g *GridConfig) disabled(name string) bool {
-	for _, d := range g.DisabledHoles {
-		if d == name {
-			return true
-		}
-	}
-	return false
-}
-
-// SlotNames lists the usable holes, row by row.
-func (c *Config) SlotNames() []string {
-	out := []string{}
-	for r := 1; r <= c.Grid.Rows; r++ {
-		for col := 1; col <= c.Grid.Cols; col++ {
-			n := HoleName(r, col)
-			if !c.Grid.disabled(n) {
-				out = append(out, n)
-			}
-		}
-	}
-	return out
-}
-
-func (c *Config) isSlot(name string) bool {
-	r, col, ok := ParseHoleName(name)
-	return ok && r >= 1 && r <= c.Grid.Rows && col >= 1 && col <= c.Grid.Cols && !c.Grid.disabled(name)
+	return p.OX, p.OY, p.OZ, p.ThetaDeg
 }
 
 // StageConfig is the vending position. X, Y, Z are the center of the
@@ -225,6 +193,81 @@ type StageConfig struct {
 	// Beverage is what is staged the first time the module runs.
 	Beverage     string   `json:"beverage,omitempty"`
 	GripThetaDeg *float64 `json:"grip_theta_deg,omitempty"`
+}
+
+// XY is a 2D offset in mm.
+type XY struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+}
+
+// Point is a world-frame position in mm.
+type Point struct{ X, Y, Z float64 }
+
+// HoleName is the name of hole (1-based) of the tile with tag tagID.
+func HoleName(tagID, hole int) string {
+	return fmt.Sprintf("T%d-%d", tagID, hole)
+}
+
+// ParseHoleName is the inverse of HoleName.
+func ParseHoleName(name string) (tagID, hole int, ok bool) {
+	var extra string
+	n, _ := fmt.Sscanf(name+" .", "T%d-%d %s", &tagID, &hole, &extra)
+	if n != 3 || extra != "." || HoleName(tagID, hole) != name {
+		return 0, 0, false
+	}
+	return tagID, hole, true
+}
+
+func (c *Config) holeOffsets() []XY {
+	if len(c.HoleOffsetsMm) > 0 {
+		return c.HoleOffsetsMm
+	}
+	return DefaultHoleOffsets
+}
+
+// Tile returns the tile with the given tag.
+func (c *Config) Tile(tagID int) (TileConfig, bool) {
+	for _, t := range c.Tiles {
+		if t.TagID == tagID {
+			return t, true
+		}
+	}
+	return TileConfig{}, false
+}
+
+func (t TileConfig) disabled(hole int) bool {
+	for _, d := range t.DisabledHoles {
+		if d == hole {
+			return true
+		}
+	}
+	return false
+}
+
+// HoleCount is the number of holes per tile.
+func (c *Config) HoleCount() int { return len(c.holeOffsets()) }
+
+// SlotNames lists the usable holes, tile by tile in config order.
+func (c *Config) SlotNames() []string {
+	out := []string{}
+	for _, t := range c.Tiles {
+		for h := 1; h <= len(c.holeOffsets()); h++ {
+			if !t.disabled(h) {
+				out = append(out, HoleName(t.TagID, h))
+			}
+		}
+	}
+	return out
+}
+
+func (c *Config) isSlot(name string) bool {
+	tagID, hole, ok := ParseHoleName(name)
+	if !ok || hole < 1 || hole > len(c.holeOffsets()) {
+		return false
+	}
+	t, ok := c.Tile(tagID)
+	return ok && !t.disabled(hole)
 }
 
 // Validate checks the config. defaultBottleHeight is the cart's
@@ -246,22 +289,28 @@ func (c *Config) Validate(defaultBottleHeight float64) error {
 			return fmt.Errorf("fridge: beverage %q has no bottle height", b.ID)
 		}
 	}
-	g := c.Grid
-	if g.Rows < 1 || g.Cols < 1 {
-		return fmt.Errorf("fridge: grid needs rows and cols")
+	if c.TagTracker == "" {
+		return fmt.Errorf("fridge: need a tag_tracker (viam:apriltag:pose_tracker)")
 	}
-	if (g.Rows > 1 && g.RowPitchMm <= 0) || (g.Cols > 1 && g.ColPitchMm <= 0) {
-		return fmt.Errorf("fridge: grid pitches must be positive")
+	if c.CoverTopAboveFloorMm <= 0 {
+		return fmt.Errorf("fridge: need cover_top_above_floor_mm")
 	}
-	if g.CoverTopZ < g.BottleBaseZ {
-		return fmt.Errorf("fridge: grid cover_top_z is below bottle_base_z")
+	if len(c.Tiles) == 0 {
+		return fmt.Errorf("fridge: need at least one tile")
 	}
-	if g.HoleDiameterMm > 0 && c.BottleWidth() > g.HoleDiameterMm {
-		return fmt.Errorf("fridge: bottle_width_mm %v is wider than the holes (%v)", c.BottleWidth(), g.HoleDiameterMm)
-	}
-	for _, d := range g.DisabledHoles {
-		if r, col, ok := ParseHoleName(d); !ok || r > g.Rows || col > g.Cols {
-			return fmt.Errorf("fridge: disabled hole %q is not in the grid", d)
+	tags := map[int]bool{}
+	for i, t := range c.Tiles {
+		if t.TagID < 0 || t.TagID > MaxTagID {
+			return fmt.Errorf("fridge: tiles[%d] tag_id %d is not a tag25h9 id (0-%d)", i, t.TagID, MaxTagID)
+		}
+		if tags[t.TagID] {
+			return fmt.Errorf("fridge: two tiles use tag %d", t.TagID)
+		}
+		tags[t.TagID] = true
+		for _, h := range t.DisabledHoles {
+			if h < 1 || h > len(c.holeOffsets()) {
+				return fmt.Errorf("fridge: tile %d disables hole %d, which doesn't exist", t.TagID, h)
+			}
 		}
 	}
 	if len(c.SlotNames()) == 0 {
@@ -278,8 +327,14 @@ func (c *Config) Validate(defaultBottleHeight float64) error {
 	if c.Stage.Beverage != "" && !ids[c.Stage.Beverage] {
 		return fmt.Errorf("fridge: stage has unknown beverage %q", c.Stage.Beverage)
 	}
-	if c.NeckGripFromTopMm < 0 || c.ApproachClearanceMm < 0 || c.PlaceDropMm < 0 || c.BottleWidthMm < 0 || c.CarryClearanceMm < 0 {
-		return fmt.Errorf("fridge: distances must not be negative")
+	for _, v := range []float64{c.NeckGripFromTopMm, c.ApproachClearanceMm, c.PlaceDropMm, c.BottleWidthMm,
+		c.CarryClearanceMm, c.WallTopAboveFloorMm, c.MaxTagTiltDeg, c.MaxTagSpreadMm, c.TagCacheSec} {
+		if v < 0 {
+			return fmt.Errorf("fridge: distances, angles and times must not be negative")
+		}
+	}
+	if c.TagSamples < 0 {
+		return fmt.Errorf("fridge: tag_samples must not be negative")
 	}
 	return nil
 }
@@ -313,49 +368,6 @@ func (c *Config) ApproachClearance() float64 {
 	return orDefault(c.ApproachClearanceMm, defaultApproachMm)
 }
 
-// GripPoint is where the fingers close on bev standing at s.
-func (c *Config) GripPoint(s Spot, bev Beverage) Point {
-	return Point{s.Base.X, s.Base.Y, s.Base.Z + bev.BottleHeightMm - c.NeckGripFromTop()}
-}
-
-// HoverPoint is above the grip point: the approach height, raised if needed
-// so the bottle's base clears MinCarryBaseZ.
-func (c *Config) HoverPoint(s Spot, bev Beverage) Point {
-	g := c.GripPoint(s, bev)
-	z := g.Z + c.ApproachClearance()
-	if minZ := c.minCarryBaseZ() + bev.BottleHeightMm - c.NeckGripFromTop(); z < minZ {
-		z = minZ
-	}
-	return Point{g.X, g.Y, z}
-}
-
-func (c *Config) minCarryBaseZ() float64 {
-	if c.MinCarryBaseZ != 0 {
-		return c.MinCarryBaseZ
-	}
-	return c.Grid.CoverTopZ + orDefault(c.CarryClearanceMm, 20)
-}
-
-// HoleGripPoint is the gripper position for bev in the hole at a 1-based
-// row and column: above the hole center from HoleCenter, at neck height.
-// It also returns the hover point above it.
-func (c *Config) HoleGripPoint(row, col int, bev Beverage) (grip, hover Point, err error) {
-	if _, err := c.Grid.HoleCenter(row, col); err != nil {
-		return Point{}, Point{}, err
-	}
-	spot, ok := c.Spot(HoleName(row, col))
-	if !ok {
-		return Point{}, Point{}, fmt.Errorf("hole %s is disabled", HoleName(row, col))
-	}
-	return c.GripPoint(spot, bev), c.HoverPoint(spot, bev), nil
-}
-
-// Beverage resolves a beverage id, using defaultHeight when it has no
-// bottle height of its own.
-func (c *Config) Beverage(id string, defaultHeight float64) (Beverage, bool) {
-	return c.beverage(id, defaultHeight)
-}
-
 // PlaceDrop is the release height above resting height, in mm.
 func (c *Config) PlaceDrop() float64 {
 	return orDefault(c.PlaceDropMm, defaultPlaceDropMm)
@@ -366,8 +378,13 @@ func (c *Config) BottleWidth() float64 {
 	return orDefault(c.BottleWidthMm, defaultBottleWidthMm)
 }
 
-// Point is a world-frame position in mm.
-type Point struct{ X, Y, Z float64 }
+// TagSampleCount is how many tag poses to read per look.
+func (c *Config) TagSampleCount() int {
+	if c.TagSamples > 0 {
+		return c.TagSamples
+	}
+	return defaultTagSamples
+}
 
 // Spot is a resolved bottle location.
 type Spot struct {
@@ -375,26 +392,38 @@ type Spot struct {
 	// Base is the center of the bottle's base.
 	Base         Point
 	GripThetaDeg float64
+	// ClearZ is the world Z a bottle's base must rise above to leave this
+	// spot: the cover or fridge walls for a hole, the surface for the stage.
+	ClearZ float64
 }
 
-// Spot resolves a location name ("stage" or a slot name).
-func (c *Config) Spot(name string) (Spot, bool) {
-	if name == Stage {
-		s := Spot{Name: Stage, Base: Point{c.Stage.X, c.Stage.Y, c.Stage.Z}, GripThetaDeg: c.GripThetaDeg}
-		if c.Stage.GripThetaDeg != nil {
-			s.GripThetaDeg = *c.Stage.GripThetaDeg
-		}
-		return s, true
+// StageSpot is the stage location.
+func (c *Config) StageSpot() Spot {
+	s := Spot{Name: Stage, Base: Point{c.Stage.X, c.Stage.Y, c.Stage.Z}, GripThetaDeg: c.GripThetaDeg, ClearZ: c.Stage.Z}
+	if c.Stage.GripThetaDeg != nil {
+		s.GripThetaDeg = *c.Stage.GripThetaDeg
 	}
-	if !c.isSlot(name) {
-		return Spot{}, false
+	return s
+}
+
+// GripPoint is where the fingers close on bev standing at s.
+func (c *Config) GripPoint(s Spot, bev Beverage) Point {
+	return Point{s.Base.X, s.Base.Y, s.Base.Z + bev.BottleHeightMm - c.NeckGripFromTop()}
+}
+
+// HoverPoint is above the grip point: the approach height, raised if needed
+// so the bottle's base clears the spot (cover, walls) by CarryClearanceMm.
+func (c *Config) HoverPoint(s Spot, bev Beverage) Point {
+	g := c.GripPoint(s, bev)
+	z := g.Z + c.ApproachClearance()
+	minBase := s.ClearZ + orDefault(c.CarryClearanceMm, defaultCarryClearanceMm)
+	if c.MinCarryBaseZ != 0 {
+		minBase = c.MinCarryBaseZ
 	}
-	r, col, _ := ParseHoleName(name)
-	p, err := c.Grid.HoleCenter(r, col)
-	if err != nil {
-		return Spot{}, false
+	if minZ := minBase + bev.BottleHeightMm - c.NeckGripFromTop(); z < minZ {
+		z = minZ
 	}
-	return Spot{Name: name, Base: p, GripThetaDeg: c.GripThetaDeg}, true
+	return Point{g.X, g.Y, z}
 }
 
 // Beverage is a resolved drink option.
@@ -412,4 +441,151 @@ func (c *Config) beverage(id string, defaultHeight float64) (Beverage, bool) {
 		}
 	}
 	return Beverage{}, false
+}
+
+// Beverage resolves a beverage id, using defaultHeight when it has no
+// bottle height of its own.
+func (c *Config) Beverage(id string, defaultHeight float64) (Beverage, bool) {
+	return c.beverage(id, defaultHeight)
+}
+
+// TagSample is one reading of a tag's pose in the world frame: the tag
+// center, and R whose columns are the tag's x, y, z axes in world
+// coordinates. The tag frame is the AprilTag library's: x right and y down
+// as the tag reads, z into the tag.
+type TagSample struct {
+	Pos Point
+	R   [3][3]float64
+}
+
+// TileObservation is a tile's tag pose from one look, averaged over its
+// samples.
+type TileObservation struct {
+	TagID    int           `json:"tag_id"`
+	Pos      Point         `json:"pos"`
+	R        [3][3]float64 `json:"r"`
+	Time     time.Time     `json:"time"`
+	Samples  int           `json:"samples"`
+	SpreadMm float64       `json:"spread_mm"`
+	TiltDeg  float64       `json:"tilt_deg"`
+}
+
+func col(r [3][3]float64, j int) [3]float64 { return [3]float64{r[0][j], r[1][j], r[2][j]} }
+
+func norm(v [3]float64) float64 { return math.Sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]) }
+
+// tiltDeg is the angle between the tag's z axis (into the tag) and world
+// straight down.
+func tiltDeg(r [3][3]float64) float64 {
+	z := col(r, 2)
+	n := norm(z)
+	if n == 0 {
+		return 180
+	}
+	return math.Acos(math.Max(-1, math.Min(1, -z[2]/n))) * 180 / math.Pi
+}
+
+// CombineSamples validates one look at a tag and averages it. It needs at
+// least half the requested samples, every sample's tag lying flat (normal
+// within MaxTagTiltDeg of down, so the camera frame and tag face are the
+// right way round), and samples agreeing within MaxTagSpreadMm.
+func (c *Config) CombineSamples(tagID int, samples []TagSample, now time.Time) (TileObservation, error) {
+	want := c.TagSampleCount()
+	if len(samples) == 0 || 2*len(samples) < want {
+		return TileObservation{}, fmt.Errorf("tag %d seen in %d of %d samples", tagID, len(samples), want)
+	}
+	maxTilt := orDefault(c.MaxTagTiltDeg, defaultMaxTagTiltDeg)
+	var sumP Point
+	var sumR [3][3]float64
+	worst := 0.0
+	for _, s := range samples {
+		t := tiltDeg(s.R)
+		if t > maxTilt {
+			return TileObservation{}, fmt.Errorf("tag %d is tilted %.1f deg from flat (max %.1f); check the camera frame or the tag", tagID, t, maxTilt)
+		}
+		worst = math.Max(worst, t)
+		sumP.X += s.Pos.X
+		sumP.Y += s.Pos.Y
+		sumP.Z += s.Pos.Z
+		for i := 0; i < 3; i++ {
+			for j := 0; j < 3; j++ {
+				sumR[i][j] += s.R[i][j]
+			}
+		}
+	}
+	n := float64(len(samples))
+	mean := Point{sumP.X / n, sumP.Y / n, sumP.Z / n}
+	spread := 0.0
+	for _, s := range samples {
+		spread = math.Max(spread, math.Sqrt(sq(s.Pos.X-mean.X)+sq(s.Pos.Y-mean.Y)+sq(s.Pos.Z-mean.Z)))
+	}
+	if maxSpread := orDefault(c.MaxTagSpreadMm, defaultMaxTagSpreadMm); spread > maxSpread {
+		return TileObservation{}, fmt.Errorf("tag %d readings disagree by %.1f mm (max %.1f)", tagID, spread, maxSpread)
+	}
+	r, err := orthonormalize(sumR)
+	if err != nil {
+		return TileObservation{}, fmt.Errorf("tag %d: %w", tagID, err)
+	}
+	return TileObservation{TagID: tagID, Pos: mean, R: r, Time: now, Samples: len(samples), SpreadMm: spread, TiltDeg: worst}, nil
+}
+
+func sq(v float64) float64 { return v * v }
+
+// orthonormalize turns a summed rotation matrix back into a rotation
+// (Gram-Schmidt on the x and y columns, z = x cross y).
+func orthonormalize(m [3][3]float64) ([3][3]float64, error) {
+	x, y := col(m, 0), col(m, 1)
+	nx := norm(x)
+	if nx == 0 {
+		return m, fmt.Errorf("degenerate rotation")
+	}
+	for i := range x {
+		x[i] /= nx
+	}
+	d := x[0]*y[0] + x[1]*y[1] + x[2]*y[2]
+	for i := range y {
+		y[i] -= d * x[i]
+	}
+	ny := norm(y)
+	if ny == 0 {
+		return m, fmt.Errorf("degenerate rotation")
+	}
+	for i := range y {
+		y[i] /= ny
+	}
+	z := [3]float64{x[1]*y[2] - x[2]*y[1], x[2]*y[0] - x[0]*y[2], x[0]*y[1] - x[1]*y[0]}
+	var r [3][3]float64
+	for i := 0; i < 3; i++ {
+		r[i][0], r[i][1], r[i][2] = x[i], y[i], z[i]
+	}
+	return r, nil
+}
+
+// HoleSpot is the one place hole positions come from: the hole's offset
+// from the tag, carried into the world by the tag's observed pose. The
+// bottle's base is the cover height below the tag (measured in world Z, so
+// a slightly tilted tag doesn't move it).
+func (c *Config) HoleSpot(obs TileObservation, hole int) (Spot, error) {
+	offs := c.holeOffsets()
+	if hole < 1 || hole > len(offs) {
+		return Spot{}, fmt.Errorf("tile %d has no hole %d", obs.TagID, hole)
+	}
+	o := offs[hole-1]
+	x, y := col(obs.R, 0), col(obs.R, 1)
+	coverZ := obs.Pos.Z
+	floorZ := coverZ - c.CoverTopAboveFloorMm
+	clear := coverZ
+	if c.WallTopAboveFloorMm > 0 {
+		clear = math.Max(clear, floorZ+c.WallTopAboveFloorMm)
+	}
+	return Spot{
+		Name: HoleName(obs.TagID, hole),
+		Base: Point{
+			X: obs.Pos.X + o.X*x[0] + o.Y*y[0],
+			Y: obs.Pos.Y + o.X*x[1] + o.Y*y[1],
+			Z: floorZ,
+		},
+		GripThetaDeg: c.GripThetaDeg,
+		ClearZ:       clear,
+	}, nil
 }

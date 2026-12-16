@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"go.viam.com/rdk/referenceframe"
-
 	"github.com/viam-modules/viam-pouring-demo/pour/fridge"
 )
 
@@ -179,7 +177,7 @@ func (vc *VinoCart) useStagedBottleHeight() {
 // a fridge command.
 func (vc *VinoCart) fridgeDoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, bool, error) {
 	isFridgeCmd := false
-	for _, k := range []string{"select-beverage", "fridge-status", "fridge-set", "fridge-clear-fault", "fridge-retry", "fridge-reset-state", "fridge-step", "fridge-restock", "fridge-hole-pose"} {
+	for _, k := range []string{"select-beverage", "fridge-status", "fridge-set", "fridge-clear-fault", "fridge-retry", "fridge-reset-state", "fridge-step", "fridge-restock", "fridge-observe", "fridge-hole-pose"} {
 		if _, ok := cmd[k]; ok {
 			isFridgeCmd = true
 		}
@@ -212,7 +210,7 @@ func (vc *VinoCart) fridgeDoCommand(ctx context.Context, cmd map[string]interfac
 	case cmd["fridge-restock"] != nil:
 		args, ok := cmd["fridge-restock"].(map[string]interface{})
 		if !ok {
-			return nil, true, fmt.Errorf(`fridge-restock must be {"R1C1": "pinot", "R1C2": "", ...}`)
+			return nil, true, fmt.Errorf(`fridge-restock must be {"T0-1": "pinot", "T0-2": "", ...}`)
 		}
 		layout := map[string]string{}
 		for hole, v := range args {
@@ -223,8 +221,37 @@ func (vc *VinoCart) fridgeDoCommand(ctx context.Context, cmd map[string]interfac
 			layout[hole] = id
 		}
 		err = vc.fridge.Restock(layout)
+	case cmd["fridge-observe"] != nil:
+		if vc.loopCancel != nil {
+			return nil, true, fmt.Errorf("fridge-observe moves the arm; use it in manual mode")
+		}
+		tagID, err := tagIDArg(cmd["fridge-observe"])
+		if err != nil {
+			return nil, true, err
+		}
+		var res map[string]interface{}
+		err = vc.withMotion(ctx, func() error {
+			obs, spots, err := vc.fridge.Observe(ctx, vc.fridgeRobot, tagID)
+			if err != nil {
+				return err
+			}
+			res = vc.tilePoses(obs, spots, "")
+			return nil
+		})
+		return res, true, err
 	case cmd["fridge-hole-pose"] != nil:
-		return vc.fridgeHolePose(cmd["fridge-hole-pose"])
+		args, _ := cmd["fridge-hole-pose"].(map[string]interface{})
+		tagID, err := tagIDArg(args)
+		if err != nil {
+			return nil, true, err
+		}
+		bevID, _ := args["beverage"].(string)
+		obs, ok := vc.fridge.LastObservation(tagID)
+		if !ok {
+			return nil, true, fmt.Errorf("tile %d hasn't been looked at yet; run fridge-observe", tagID)
+		}
+		res := vc.tilePoses(obs, vc.fridge.HoleSpots(obs), bevID)
+		return res, true, nil
 	case cmd["fridge-retry"] == true:
 		err = vc.fridge.Retry()
 	case cmd["fridge-reset-state"] == true:
@@ -247,40 +274,45 @@ func (vc *VinoCart) LockMotion(ctx context.Context) (func(), error) {
 	return vc.releaseMotion, nil
 }
 
-// fridgeHolePose answers {"fridge-hole-pose": {"row": 1, "col": 2,
-// "beverage": "pinot"}} with the world grip and hover poses, without moving
-// anything, to check the grid against the CAD model.
-func (vc *VinoCart) fridgeHolePose(arg interface{}) (map[string]interface{}, bool, error) {
-	args, ok := arg.(map[string]interface{})
+// tagIDArg reads {"tag_id": N}.
+func tagIDArg(arg interface{}) (int, error) {
+	m, ok := arg.(map[string]interface{})
 	if !ok {
-		return nil, true, fmt.Errorf(`fridge-hole-pose must be {"row": 1, "col": 1, "beverage": "..."}`)
+		return 0, fmt.Errorf(`expected {"tag_id": N}`)
 	}
-	row, _ := args["row"].(float64)
-	col, _ := args["col"].(float64)
-	bevID, _ := args["beverage"].(string)
+	v, ok := m["tag_id"].(float64)
+	if !ok {
+		return 0, fmt.Errorf(`expected {"tag_id": N}`)
+	}
+	return int(v), nil
+}
+
+// tilePoses reports a tile look and, for each hole, the bottle base and the
+// gripper's grip and hover poses for a bottle of the given beverage (the
+// cart's bottle_height if none), so they can be checked against the real
+// holes before anything is picked.
+func (vc *VinoCart) tilePoses(obs fridge.TileObservation, spots []fridge.Spot, bevID string) map[string]interface{} {
 	bev := fridge.Beverage{ID: bevID, BottleHeightMm: vc.conf.BottleHeight}
-	if bevID != "" {
-		b, ok := vc.conf.Fridge.Beverage(bevID, vc.conf.BottleHeight)
-		if !ok {
-			return nil, true, fmt.Errorf("unknown beverage %q", bevID)
-		}
+	if b, ok := vc.conf.Fridge.Beverage(bevID, vc.conf.BottleHeight); ok {
 		bev = b
 	}
-	grip, hover, err := HoleGripPose(vc.conf.Fridge, int(row), int(col), bev)
-	if err != nil {
-		return nil, true, err
+	pt := func(p fridge.Point) map[string]interface{} {
+		return map[string]interface{}{"x": p.X, "y": p.Y, "z": p.Z}
 	}
-	toMap := func(p *referenceframe.PoseInFrame) map[string]interface{} {
-		pt := p.Pose().Point()
-		o := p.Pose().Orientation().OrientationVectorDegrees()
-		return map[string]interface{}{
-			"x": pt.X, "y": pt.Y, "z": pt.Z,
-			"o_x": o.OX, "o_y": o.OY, "o_z": o.OZ, "theta": o.Theta,
+	holes := map[string]interface{}{}
+	for _, sp := range spots {
+		holes[sp.Name] = map[string]interface{}{
+			"bottle_base": pt(sp.Base),
+			"grip":        pt(vc.conf.Fridge.GripPoint(sp, bev)),
+			"hover":       pt(vc.conf.Fridge.HoverPoint(sp, bev)),
 		}
 	}
 	return map[string]interface{}{
-		"hole":  fridge.HoleName(int(row), int(col)),
-		"grip":  toMap(grip),
-		"hover": toMap(hover),
-	}, true, nil
+		"tag_id":    obs.TagID,
+		"tag":       pt(obs.Pos),
+		"samples":   obs.Samples,
+		"spread_mm": obs.SpreadMm,
+		"tilt_deg":  obs.TiltDeg,
+		"holes":     holes,
+	}
 }

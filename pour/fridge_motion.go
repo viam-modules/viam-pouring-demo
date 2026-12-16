@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/golang/geo/r3"
@@ -37,17 +38,6 @@ func topDown(p fridge.Point, thetaDeg float64) *referenceframe.PoseInFrame {
 		r3.Vector{X: p.X, Y: p.Y, Z: p.Z},
 		&spatialmath.OrientationVectorDegrees{OZ: -1, Theta: thetaDeg},
 	))
-}
-
-// HoleGripPose is the top-down gripper pose that grips the neck of a bottle
-// of the given beverage standing in fridge hole (row, col), 1-based. Hole
-// positions only come from the grid (fridge.GridConfig.HoleCenter).
-func HoleGripPose(cfg *fridge.Config, row, col int, bev fridge.Beverage) (grip, hover *referenceframe.PoseInFrame, err error) {
-	g, h, err := cfg.HoleGripPoint(row, col, bev)
-	if err != nil {
-		return nil, nil, err
-	}
-	return topDown(g, cfg.GripThetaDeg), topDown(h, cfg.GripThetaDeg), nil
 }
 
 // bottleObstacles are boxes for the bottles standing at the given locations.
@@ -215,11 +205,64 @@ func (fr *fridgeRobot) IsHolding(ctx context.Context) (bool, error) {
 	return s.IsHoldingSomething, nil
 }
 
-// Finish parks the arm with the configured post_positions so the demo's
-// saved joint moves start from a known pose.
+// ObserveTag moves the arm (planned, collision-checked) to the tile's
+// observe pose and reads the tag's pose from the pose tracker several
+// times, each transformed into the world frame.
+func (fr *fridgeRobot) ObserveTag(ctx context.Context, tile fridge.TileConfig) ([]fridge.TagSample, error) {
+	if err := fr.free(ctx, poseFromConfig(tile.ObservePose), nil, fmt.Sprintf("fridge-observe-tag%d", tile.TagID)); err != nil {
+		return nil, err
+	}
+	// Let the arm settle and the camera deliver a frame taken at rest.
+	if !sleepCtx(ctx, 500*time.Millisecond) {
+		return nil, ctx.Err()
+	}
+	id := strconv.Itoa(tile.TagID)
+	out := []fridge.TagSample{}
+	for i := 0; i < fr.cfg.TagSampleCount(); i++ {
+		poses, err := fr.vc.c.FridgeTagTracker.Poses(ctx, []string{id}, nil)
+		if err != nil {
+			return nil, err
+		}
+		if p, ok := poses[id]; ok && p != nil {
+			w, err := fr.vc.c.Rfs.TransformPose(ctx, p, "world", nil)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, tagSample(w.Pose()))
+		}
+		if !sleepCtx(ctx, 150*time.Millisecond) {
+			return nil, ctx.Err()
+		}
+	}
+	return out, nil
+}
+
+// tagSample converts a world-frame tag pose to the fridge package's form:
+// the rotation matrix's columns are the tag's axes in world coordinates.
+func tagSample(p spatialmath.Pose) fridge.TagSample {
+	pt := p.Point()
+	rm := p.Orientation().RotationMatrix()
+	var r [3][3]float64
+	for i := 0; i < 3; i++ {
+		for j := 0; j < 3; j++ {
+			r[i][j] = rm.At(i, j)
+		}
+	}
+	return fridge.TagSample{Pos: fridge.Point{X: pt.X, Y: pt.Y, Z: pt.Z}, R: r}
+}
+
+func poseFromConfig(p fridge.PoseConfig) *referenceframe.PoseInFrame {
+	ox, oy, oz, th := p.Orientation()
+	return referenceframe.NewPoseInFrame("world", spatialmath.NewPose(
+		r3.Vector{X: p.X, Y: p.Y, Z: p.Z},
+		&spatialmath.OrientationVectorDegrees{OX: ox, OY: oy, OZ: oz, Theta: th},
+	))
+}
+
+// Finish moves the arm to park_pose, if configured, with motion planning.
 func (fr *fridgeRobot) Finish(ctx context.Context) error {
-	for _, step := range fr.vc.c.FridgePostPositions {
-		if err := fr.vc.goTo(ctx, step...); err != nil {
+	if fr.cfg.ParkPose != nil {
+		if err := fr.free(ctx, poseFromConfig(*fr.cfg.ParkPose), nil, "fridge-park"); err != nil {
 			return err
 		}
 	}

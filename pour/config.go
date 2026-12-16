@@ -6,6 +6,7 @@ import (
 	"go.viam.com/rdk/components/arm"
 	"go.viam.com/rdk/components/camera"
 	"go.viam.com/rdk/components/gripper"
+	"go.viam.com/rdk/components/posetracker"
 	toggleswitch "go.viam.com/rdk/components/switch"
 	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/robot/framesystem"
@@ -170,9 +171,7 @@ func (cfg *Config) Validate(path string) ([]string, []string, error) {
 		if cfg.Fridge.Gripper != "" {
 			deps = append(deps, cfg.Fridge.Gripper)
 		}
-		for _, step := range cfg.Fridge.PostPositions {
-			deps = append(deps, step...)
-		}
+		deps = append(deps, cfg.Fridge.TagTracker)
 	}
 
 	return deps, optionals, nil
@@ -223,9 +222,9 @@ type Pour1Components struct {
 	GlassFullnessService vision.Service
 
 	// Set when the fridge is configured; default to Arm / Gripper.
-	FridgeArm           arm.Arm
-	FridgeGripper       gripper.Gripper
-	FridgePostPositions [][]toggleswitch.Switch
+	FridgeArm        arm.Arm
+	FridgeGripper    gripper.Gripper
+	FridgeTagTracker posetracker.PoseTracker
 }
 
 func Pour1ComponentsFromDependencies(config *Config, deps resource.Dependencies) (*Pour1Components, error) {
@@ -306,16 +305,9 @@ func Pour1ComponentsFromDependencies(config *Config, deps resource.Dependencies)
 		if err != nil {
 			return nil, err
 		}
-		for _, step := range config.Fridge.PostPositions {
-			sws := []toggleswitch.Switch{}
-			for _, n := range step {
-				sw, err := toggleswitch.FromProvider(deps, n)
-				if err != nil {
-					return nil, err
-				}
-				sws = append(sws, sw)
-			}
-			c.FridgePostPositions = append(c.FridgePostPositions, sws)
+		c.FridgeTagTracker, err = posetracker.FromProvider(deps, config.Fridge.TagTracker)
+		if err != nil {
+			return nil, err
 		}
 	}
 

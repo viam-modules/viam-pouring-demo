@@ -17,6 +17,7 @@
     staging: "Fetching your choice from the fridge...",
     returning: "Returning the bottle to the fridge to keep it chilled",
     recovering: "Recovering after a restart...",
+    looking: "Checking the fridge...",
   };
 
   async function choose(id: string, available: boolean) {

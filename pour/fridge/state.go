@@ -59,6 +59,9 @@ type State struct {
 	// Fault stops all automatic moves until an operator clears it.
 	Fault string `json:"fault,omitempty"`
 
+	// Tiles holds the last look at each tile's tag, keyed by tag ID.
+	Tiles map[string]TileObservation `json:"tiles,omitempty"`
+
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
@@ -76,6 +79,12 @@ func (s *State) clone() *State {
 	if s.Transit != nil {
 		t := *s.Transit
 		c.Transit = &t
+	}
+	if s.Tiles != nil {
+		c.Tiles = make(map[string]TileObservation, len(s.Tiles))
+		for k, v := range s.Tiles {
+			c.Tiles[k] = v
+		}
 	}
 	return &c
 }
@@ -118,6 +127,16 @@ func reconcile(s *State, c *Config) []string {
 	if s.StagedFrom != "" {
 		if _, ok := want[s.StagedFrom]; !ok {
 			s.StagedFrom = ""
+		}
+	}
+	for k := range s.Tiles {
+		var id int
+		if _, err := fmt.Sscanf(k, "%d", &id); err != nil {
+			delete(s.Tiles, k)
+			continue
+		}
+		if _, ok := c.Tile(id); !ok {
+			delete(s.Tiles, k)
 		}
 	}
 	if s.Transit != nil {

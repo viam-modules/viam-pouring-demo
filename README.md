@@ -35,14 +35,64 @@ The following attributes must be specified:
 
 ## Refrigerated bottles (`fridge`)
 
-A topless fridge stands behind the cart. A CNC'd cover with a grid of circular holes keeps the cold air in; each hole holds one wine or water bottle, standing on the fridge floor with its neck above the cover. One bottle at a time is **staged** at the vending spot the bottle arm already picks from, so the existing `arm-position-saver` poses don't change.
+A topless fridge stands behind the cart. The cover is laser-cut MDF tiles (9 × 12 in, four Ø3.75 in holes each), sitting on the fridge's top lip. Each tile has an AprilTag (tag25h9) engraved at its center. Each hole holds one wine or water bottle, standing on the fridge floor with its neck above the cover. One bottle at a time is **staged** at the vending spot the bottle arm already picks from, so the bottle arm's existing `arm-position-saver` poses for pouring don't change.
 
 - A guest picks a drink in the kiosk app. If it isn't the staged bottle, the swap starts as soon as the arms are free: the staged bottle goes back to the fridge and the chosen one is staged.
 - A staged bottle that hasn't been poured for `staged_timeout_sec` (default 15 min) goes back to the fridge. The timer restarts on every pour and whenever a guest selects the staged drink.
 - When a glass appears and nothing is staged, the cart stages the last beverage served (or the first one available) before it pours.
-- All fridge moves use the cup arm (`arm_name`, the left arm) unless `fridge.arm`/`fridge.gripper` say otherwise. The arm approaches straight down and grips the bottle's neck `neck_grip_from_top_mm` below the tip, both to pick and to place.
-- Fridge positions come only from the hole grid. `GridConfig.HoleCenter(row, col)` turns a 1-based row and column into the hole's world X/Y. `HoleGripPose` turns that into the top-down grip and hover poses. Nothing else holds slot coordinates.
-- What each hole holds, what is staged and any move in progress are written atomically to `$VIAM_MODULE_DATA/fridge-state.json` after every change. That file is the inventory. `layout` in the config is only the starting inventory.
+- All fridge moves use the cup arm (`arm_name`, the left arm) unless `fridge.arm`/`fridge.gripper` say otherwise. The arm approaches straight down and grips the bottle's neck `neck_grip_from_top_mm` below the tip, both to pick and to place. Every fridge move is motion-planned; the fridge uses no position savers.
+- What each hole holds, what is staged, the last look at each tag and any move in progress are written atomically to `$VIAM_MODULE_DATA/fridge-state.json` after every change. That file is the inventory. `layout` in the config is only the starting inventory.
+
+### How a hole is found
+
+Hole positions are never configured. Before a fridge move that involves a tile, while the gripper is still empty:
+
+1. The arm moves (planned) to the tile's `observe_pose`, where the arm camera sees the tag.
+2. The tag pose tracker reads the tag `tag_samples` times (default 5). Each reading is transformed into the world frame. A reading counts only if the tag lies flat (normal within `max_tag_tilt_deg` of straight down), the tag is seen in at least half the readings, and the readings agree within `max_tag_spread_mm`.
+3. Each hole is the tag pose plus the hole's fixed offset in the tag's frame (`fridge.Config.HoleSpot`). The bottle's base is `cover_top_above_floor_mm` below the tag, measured in world Z.
+
+A tile is looked at once per fridge session, so a swap looks once (or reuses the last look for `tag_cache_sec`). If the tag can't be seen or fails a check, nothing moves and the error is reported.
+
+**Hole numbering.** The tag frame is the AprilTag library's: x to the right and y down as the tag reads, z into the cover. That matches the tile SVG's axes, so the offsets are the SVG's (±57.15, ±66.675) mm from the tag center. Holes are named `T<tag>-<n>`. With the tag reading upright: `T0-1` is top-left, `T0-2` top-right, `T0-3` bottom-left, `T0-4` bottom-right.
+
+### Setup on vino1
+
+1. Add the `viam:apriltag` module and a pose tracker on the left arm camera. `tag_width_mm` is the black square's edge (37.04 mm on the tile SVGs):
+
+```json
+{
+  "name": "fridge-tags",
+  "api": "rdk:component:pose_tracker",
+  "model": "viam:apriltag:pose_tracker",
+  "attributes": { "camera_name": "left-cam", "tag_family": "tag25h9", "tag_width_mm": 37.04 }
+}
+```
+
+2. Jog the left arm until `left-cam` sees tag 0 from roughly overhead, 300–500 mm away. Use that gripper pose as the tile's `observe_pose`.
+3. Add `fridge` to the `cart` service. Start with tag 0's four holes:
+
+```json
+"fridge": {
+  "tag_tracker": "fridge-tags",
+  "cover_top_above_floor_mm": 165.1,
+  "wall_top_above_floor_mm": 250,
+  "tiles": [
+    { "tag_id": 0, "observe_pose": { "x": -400, "y": 150, "z": 650 } }
+  ],
+  "beverages": [
+    { "id": "pinot", "name": "Pinot Noir", "kind": "red" },
+    { "id": "sauv-blanc", "name": "Sauvignon Blanc", "kind": "white" },
+    { "id": "water", "name": "Sparkling Water", "kind": "water", "bottle_height_mm": 280 }
+  ],
+  "layout": { "T0-1": "sauv-blanc", "T0-2": "water", "T0-3": "pinot" },
+  "stage": { "x": -100, "y": 500, "z": 0, "beverage": "pinot" },
+  "stage_obstacle_frames": ["obstacle-right-bottle"]
+}
+```
+
+4. In manual mode, run `{"fridge-observe": {"tag_id": 0}}`. The arm goes to the observe pose and looks at the tag, and the command returns the tag pose plus each hole's bottle base, grip and hover points. Before letting it pick anything, check those against the real holes, for example by jogging the gripper to a returned hover point.
+
+The `observe_pose` above is a placeholder. `cover_top_above_floor_mm` is the top surface of the cover: 6.5 in to the lip, plus the MDF thickness if the tiles sit on top of the lip. Add more tiles by appending to `tiles`, and enable their holes in `layout` or with `fridge-restock`.
 
 ### Power failure
 
@@ -51,7 +101,7 @@ The current move phase (`picking` → `carrying` → `releasing`) is saved befor
 | Saved phase | Gripper holding? | Result |
 | --- | --- | --- |
 | picking | no | Bottle is still at its source; move discarded |
-| picking / carrying / releasing | yes | Re-plans from where the arm is and finishes placing at the destination |
+| picking / carrying / releasing | yes | Re-plans from where the arm is and finishes placing at the destination, using the saved look at the tile (or looking again with the bottle in the gripper if there is none) |
 | releasing | no | Bottle is at the destination |
 | carrying | no | **Fault**: the bottle is lost. The demo and the fridge stop until an operator clears it |
 
@@ -59,70 +109,33 @@ While a move is unresolved, `reset` refuses to run, because it would set the bot
 
 ### Attributes
 
-Add `fridge` to the `vinocart` service attributes:
-
-```json
-"fridge": {
-  "beverages": [
-    { "id": "pinot", "name": "Pinot Noir", "kind": "red" },
-    { "id": "sauv-blanc", "name": "Sauvignon Blanc", "kind": "white" },
-    { "id": "water", "name": "Sparkling Water", "kind": "water", "bottle_height_mm": 280 }
-  ],
-  "stage": { "x": -100, "y": 500, "z": 0, "beverage": "pinot" },
-  "grid": {
-    "plate": { "x": -620, "y": -150, "theta_deg": 0 },
-    "first_hole": { "x": 60, "y": 60 },
-    "rows": 3,
-    "cols": 5,
-    "col_pitch_mm": 110,
-    "row_pitch_mm": 110,
-    "hole_diameter_mm": 90,
-    "bottle_base_z": 0,
-    "cover_top_z": 255,
-    "disabled_holes": ["R3C5"]
-  },
-  "layout": { "R1C1": "pinot", "R1C2": "pinot", "R1C3": "sauv-blanc", "R1C4": "water" },
-  "stage_obstacle_frames": ["obstacle-right-bottle"],
-  "post_positions": [["arm-left-watch-pose"]]
-}
-```
-
-The numbers are placeholders until the cover's STEP file exists. Then `plate`, `first_hole`, the pitches and `cover_top_z` come straight from the CAD model.
-
-#### Hole grid
-
-Holes are named `R<row>C<col>`, starting at 1. All positions are in the cover plate's own coordinates, so they can be copied from its drawing:
-
-- `first_hole` is the center of R1C1.
-- Columns step `col_pitch_mm` along the plate's +X axis.
-- Rows step `row_pitch_mm` along the plate's +Y axis.
-- `even_row_offset_mm` shifts rows 2, 4, … along +X for a staggered (hex) pattern.
-- `plate` puts the plate's origin at a world X/Y and rotates it `theta_deg` about world Z.
-
-`{"fridge-hole-pose": {"row": 1, "col": 3, "beverage": "pinot"}}` returns the world grip and hover poses for a hole without moving anything. Use it to check the grid against the CAD model or a jogged arm.
-
 | Name | Description |
 | --- | --- |
+| `tag_tracker` | **Required.** A `viam:apriltag:pose_tracker` (tag25h9) on a camera on the fridge arm. |
+| `cover_top_above_floor_mm` | **Required.** Height of the cover's top surface above the fridge floor the bottles stand on. |
+| `tiles` | **Required.** `tag_id` (0–34), `observe_pose` (gripper pose in world: `x`, `y`, `z` in mm, optional `o_x`, `o_y`, `o_z`, `theta`; straight down by default), optional `disabled_holes` (hole numbers 1–4). |
 | `beverages` | Drink options in menu order. `bottle_height_mm` defaults to the cart's `bottle_height`. It is used for grasping and for the pour's bottle-top frame. |
+| `layout` | Starting inventory by hole (`"T0-1": "pinot"`), used on first start and after `fridge-reset-state`. The state file wins after that. |
 | `stage` | Center of the staged bottle's base, in the world frame (mm). Must match where the bottle arm's saved positions grab it. |
-| `grid` | The cover's holes. See above. `bottle_base_z` is the fridge floor and `cover_top_z` the top of the cover, both in world Z. `hole_diameter_mm` (optional) must be at least `bottle_width_mm`. `disabled_holes` are never used. |
-| `layout` | Starting inventory by hole, used on first start and after `fridge-reset-state`. The state file wins after that. |
+| `hole_offsets_mm` | Hole centers from the tag in the tag frame. Defaults to the tile SVG's four holes. |
+| `wall_top_above_floor_mm` | Fridge wall height. Bottles are lifted until their base clears the higher of the cover and the walls, plus `carry_clearance_mm` (default 20). |
+| `min_carry_base_z` | Overrides that lift height as an absolute world Z. |
+| `tag_samples`, `max_tag_tilt_deg`, `max_tag_spread_mm` | Tag reading checks. Defaults 5, 10°, 3 mm. |
+| `tag_cache_sec` | Reuse a tile's last look for this long. Default 0, meaning once per fridge session. |
 | `staged_timeout_sec` | Default 900. Negative never returns the bottle. |
 | `neck_grip_from_top_mm` | Default 35. |
 | `approach_clearance_mm` | Hover height above the grip point before the straight-down move. Default 120. |
-| `carry_clearance_mm` | How far above `cover_top_z` a bottle's base is lifted, straight up, before it is carried. Default 20. |
-| `min_carry_base_z` | Overrides that lift height as an absolute world Z. |
 | `place_drop_mm` | Release height above resting height. Default 3. |
 | `bottle_width_mm` | Collision width of a bottle. Default 80. |
 | `grip_theta_deg` | Gripper rotation about vertical, in the world frame. The stage can override it. |
 | `arm`, `gripper` | Defaults: `arm_name`, `gripper_name`. |
 | `stage_obstacle_frames` | Configured obstacles standing in for the staged bottle. The gripper may touch them while gripping at the stage. |
-| `post_positions` | Position-saver steps run after each fridge session, so the demo's direct joint moves start from a known pose. Record a pose the left arm can safely reach from above the fridge. |
+| `park_pose` | Optional gripper pose (world frame) the arm moves to, planned, after each fridge session. Without it the arm stays above the last spot it used. |
 | `state_file` | Overrides the state path. |
 
-### Fridge and cover obstacles
+### Fridge obstacle
 
-The fridge is the same one the salad robots use (`salad1-obstacles` fragment in viam-dev): an `erh:vmodutils:obstacle-open-box`, 1520 wide × 410 long × 250 high, with its frame at the box center. On vino1 it sits behind the back wall (x ≈ -200). Until the cover's STEP file is converted to a mesh (`viam:obstacle-pack:obstacle-from-mesh`), leave the cover out of the obstacles. The arm stays above it, and a solid box there would block every bottle.
+The fridge is the same one the salad robots use (`salad1-obstacles` fragment in viam-dev): an `erh:vmodutils:obstacle-open-box`, 1520 wide × 410 long × 250 high, with its frame at the box center. Add it with its real position behind vino1's back wall (x ≈ -200). Don't model the cover as a solid box, because it would block every bottle.
 
 ```json
 {
@@ -134,24 +147,21 @@ The fridge is the same one the salad robots use (`salad1-obstacles` fragment in 
 }
 ```
 
-Things to keep in mind for the cover design:
-
-- **Reach.** The xArm6 reaches roughly 700 mm. With vino1's left arm at the world origin, top-down grips only work within about 550 mm horizontally of it. Put the stocked holes toward the left arm, and use `disabled_holes` for any it can't reach.
-- **Neck height.** The fingers close `neck_grip_from_top_mm` (35) below the bottle tip. With vino1's 298 mm bottles standing on a floor level with the cover's base, a 255 mm cover top leaves only about 8 mm between the fingers and the cover. Leave room for the fingertips, or raise the bottles.
-- **Pitch.** The open gripper needs room on both sides of the neck. Neighboring bottles are added as obstacles while the arm lines up above a hole.
+The xArm6 reaches roughly 700 mm. With vino1's left arm at the world origin, top-down grips only work within about 550 mm horizontally of it, so put tag 0's tile close to the left arm.
 
 ### Commands
 
-These work in loop mode too, except `fridge-step`.
+These work in loop mode too, except `fridge-step` and `fridge-observe`.
 
 | Command | Effect |
 | --- | --- |
 | `{"select-beverage": "pinot"}` | Guest choice. Returns `{"fridge": ...}`. |
-| `{"status": true}` | Now also returns `fridge`: beverages with `available`, `in_fridge` and `staged`, plus `staged_seconds_left`, `action` and `fault`. |
+| `{"status": true}` | Also returns `fridge`: beverages with `available`, `in_fridge` and `staged`, plus `staged_seconds_left`, `action`, `fault` and the age of each tile's last look. |
 | `{"fridge-status": true}` | Only the fridge status. |
-| `{"fridge-set": {"location": "R1C3", "beverage": "water"}}` | Records what is physically at one location (`"stage"` or a hole). An empty `beverage` means empty. Use it after a manual fix. |
-| `{"fridge-restock": {"R1C1": "pinot", "R1C2": ""}}` | Records the inventory after refilling by hand. Holes not listed are left as they are. |
-| `{"fridge-hole-pose": {"row": 1, "col": 1, "beverage": "pinot"}}` | Grip and hover poses for a hole. Nothing moves. |
+| `{"fridge-observe": {"tag_id": 0}}` | Manual mode: moves to the tile's observe pose, looks at the tag and returns the tag and hole poses. |
+| `{"fridge-hole-pose": {"tag_id": 0, "beverage": "pinot"}}` | Hole poses from the last look. Nothing moves. |
+| `{"fridge-set": {"location": "T0-3", "beverage": "water"}}` | Records what is physically at one location (`"stage"` or a hole). An empty `beverage` means empty. |
+| `{"fridge-restock": {"T0-1": "pinot", "T0-2": ""}}` | Records the inventory after refilling by hand. Holes not listed are left as they are. |
 | `{"fridge-retry": true}` | Clears a fault but keeps the interrupted move, so it is retried. |
 | `{"fridge-clear-fault": true}` | Clears a fault and forgets the interrupted move. Fix the state with `fridge-set` first. |
 | `{"fridge-reset-state": true}` | Back to the configured initial layout. |
