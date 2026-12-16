@@ -1,18 +1,24 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
   import { useRobotClient } from "@viamrobotics/svelte-sdk";
-  import { GenericServiceClient, ArmClient, VisionClient } from "@viamrobotics/sdk";
+  import { GenericServiceClient, VisionClient } from "@viamrobotics/sdk";
   import { Struct } from "@bufbuild/protobuf";
   import MainContent from "./lib/MainContent.svelte";
   import Status from "./lib/status.svelte";
-  import type { SegmentedObject, Joint } from "./lib/types.js";
+  import SamplingOverlay from "./lib/SamplingOverlay.svelte";
+  import PourDoneOverlay from "./lib/PourDoneOverlay.svelte";
+  import type { SegmentedObject } from "./lib/types.js";
   import { parseVisionCupObjects } from "./lib/parseVisionCups.js";
 
   const CUP_VISION_SERVICE = "cup-detection";
+  // Corner webcam that watches the glass during the pour (the cart's
+  // glass_pour_cam). Hardcoded like the other camera names below.
+  const POUR_CAM = "cam-glass";
 
   type StatusKey =
     | "standby"
     | "looking"
+    | "sampling"
     | "picking"
     | "prepping"
     | "pouring"
@@ -29,6 +35,7 @@
   const statusMessages: Record<StatusKey, string> = {
     standby: "Ready to pour!",
     looking: "Please place your glass in the indicated area",
+    sampling: "Measuring your glass...",
     picking: "Thank you, just a moment",
     prepping: "Preparing to pour...",
     pouring: "Pouring...",
@@ -42,6 +49,7 @@
   // instead of the live camera streams.
   const demoRunningStatuses = new Set<StatusKey>([
     "looking",
+    "sampling",
     "picking",
     "prepping",
     "pouring",
@@ -49,23 +57,59 @@
   ]);
   const showStillImages = (s: StatusKey) => !demoRunningStatuses.has(s);
 
+  // -- Pickup sampling progress (full-screen view while status is "sampling") --
+  let sampleDone = $state(0);
+  let sampleTotal = $state(3);
+  let showSampling = $state(false);
+  let samplingHold: ReturnType<typeof setTimeout> | null = null;
+  // After the last sample the cart goes straight to "picking"; keep the full
+  // ring on screen this long so the 100% step is seen.
+  const SAMPLING_HOLD_MS = 900;
+
+  function applyStatus(next: StatusKey, done?: number, total?: number) {
+    if (next === "sampling") {
+      if (samplingHold) {
+        clearTimeout(samplingHold);
+        samplingHold = null;
+      }
+      if (typeof total === "number" && total > 0) sampleTotal = total;
+      if (typeof done === "number") sampleDone = done;
+      showSampling = true;
+    } else if (showSampling && !samplingHold) {
+      if (next === "picking") {
+        // Sampling found the glass: finish the ring, then return to the cameras.
+        sampleDone = sampleTotal;
+        samplingHold = setTimeout(() => {
+          showSampling = false;
+          samplingHold = null;
+        }, SAMPLING_HOLD_MS);
+      } else {
+        // No pickup point (glass gone or still moving): back to looking.
+        showSampling = false;
+      }
+    }
+    status = next;
+  }
+
+  // The pour is done and the glass is back on the table until it is taken.
+  const showPourDone = $derived(status === "waiting");
+
+  // Number keys preview each status locally (the next status poll overrides
+  // it). Pressing the "sampling" key again steps the progress ring.
   function handleKeydown(event: KeyboardEvent) {
     const keys = Object.keys(statusMessages) as StatusKey[];
     const keyNum = parseInt(event.key);
-    if (keyNum >= 1 && keyNum <= keys.length) status = keys[keyNum - 1];
+    if (keyNum >= 1 && keyNum <= keys.length) {
+      const next = keys[keyNum - 1];
+      const done = next === "sampling" && status === "sampling" ? (sampleDone % sampleTotal) + 1 : 1;
+      applyStatus(next, done, sampleTotal);
+    }
   }
 
   onMount(() => {
     window.addEventListener("keydown", handleKeydown);
     return () => window.removeEventListener("keydown", handleKeydown);
   });
-
-  function* jointGenerator() {
-    for (let index = 0; index < 6; index++) yield { index, position: 0 } as Joint;
-  }
-  const initialJoints = Array.from(jointGenerator()) as Joint[];
-  let leftJoints = $state([...initialJoints]);
-  let rightJoints = $state([...initialJoints]);
 
   // SAM still-image URLs for left/right camera panes
   let stillImageUrls = $state<[string | null, string | null]>([null, null]);
@@ -113,9 +157,6 @@
   // taking turns made each pickup sample ~1.5-2s instead of ~0.9s. The 3D cup
   // view stays empty while this is false. Set it back to true to re-enable.
   const PCD_POLLING_ENABLED = false;
-
-  let leftArm: ArmClient | null = null;
-  let rightArm: ArmClient | null = null;
 
   // -- Vision (sam3 segmenters for still-image standby view) ---
   let visionClients: (VisionClient | null)[] = [null, null];
@@ -192,8 +233,6 @@
     if (!robotClientStore) return;
     const robotClient = robotClientStore.current;
     if (robotClient && !pollingHandle) {
-      if (!leftArm) leftArm = new ArmClient(robotClient, "left-arm");
-      if (!rightArm) rightArm = new ArmClient(robotClient, "right-arm");
       if (!cartClient) cartClient = new GenericServiceClient(robotClient, "cart");
       if (!cupVisionClient) cupVisionClient = new VisionClient(robotClient, CUP_VISION_SERVICE);
       for (let i = 0; i < visionServiceNames.length; i++) {
@@ -221,7 +260,13 @@
             const r = result as any;
             if ("status" in r && typeof r.status === "string") {
               const s = r.status;
-              if ((Object.keys(statusMessages) as StatusKey[]).includes(s as StatusKey)) status = s as StatusKey;
+              if ((Object.keys(statusMessages) as StatusKey[]).includes(s as StatusKey)) {
+                applyStatus(
+                  s as StatusKey,
+                  typeof r.sample === "number" ? r.sample : undefined,
+                  typeof r.samples === "number" ? r.samples : undefined
+                );
+              }
             }
           }
         } catch (_) {}
@@ -248,11 +293,6 @@
             cupDetailInFlight = false;
           }
         }
-
-        if (leftArm && rightArm) {
-          try { const lj = await leftArm.getJointPositions(); leftJoints = lj.values.map((position, index) => ({ index, position })); } catch (_) {}
-          try { const rj = await rightArm.getJointPositions(); rightJoints = rj.values.map((position, index) => ({ index, position })); } catch (_) {}
-        }
       }, pollingInterval);
     }
 
@@ -264,6 +304,10 @@
       if (imagePollingHandle) {
         clearInterval(imagePollingHandle);
         imagePollingHandle = null;
+      }
+      if (samplingHold) {
+        clearTimeout(samplingHold);
+        samplingHold = null;
       }
       for (let i = 0; i < stillImageUrls.length; i++) {
         if (stillImageUrls[i]) {
@@ -290,20 +334,26 @@
 <div class="app-container">
   <aside class="sidebar"></aside>
   <MainContent
-    {segmentedObjects}
-    {leftJoints}
-    {rightJoints}
     {status}
+    pourCamName={POUR_CAM}
+    showPointCloud={PCD_POLLING_ENABLED}
+    {segmentedObjects}
     {cupHeightMm}
     {cupWidthMm}
     leftStillImageUrl={stillImageUrls[0]}
     rightStillImageUrl={stillImageUrls[1]}
   >
     {#snippet statusBar()}
-      <Status message={statusMessages[status]} {objectCount} />
+      <Status message={statusMessages[status]} {status} {objectCount} />
     {/snippet}
   </MainContent>
 </div>
+
+{#if showSampling}
+  <SamplingOverlay done={sampleDone} total={sampleTotal} />
+{:else if showPourDone}
+  <PourDoneOverlay />
+{/if}
 
 <style>
   .app-container {

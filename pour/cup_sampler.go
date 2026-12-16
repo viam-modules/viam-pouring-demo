@@ -29,13 +29,29 @@ type cupTarget struct {
 // number again and keeps only the samples that agree. It returns errNoObjects
 // when most samples see no cup and errCupUnstable when the samples still do not
 // agree.
-func (vc *VinoCart) LocateCup(ctx context.Context) (*cupTarget, error) {
+//
+// With showProgress, the first sample that sees something switches the status
+// to "sampling" and the status reports how many samples are done, for the
+// UI's progress view. If no pickup point comes out of it, the status goes back
+// to "looking". Only the pickup path shows progress; the loop's wait for the
+// glass to be taken away does not.
+func (vc *VinoCart) LocateCup(ctx context.Context, showProgress bool) (*cupTarget, error) {
 	n := vc.conf.pickupSamples()
 	maxDev := vc.conf.pickupMaxDeviationMM()
 	maxWidth := vc.conf.pickupMaxWidthMM()
 
+	var progress *sampleProgress
+	if showProgress {
+		progress = &sampleProgress{vc: vc, total: n}
+	}
+	t, err := vc.locateCup(ctx, n, maxDev, maxWidth, progress)
+	progress.finish(err == nil)
+	return t, err
+}
+
+func (vc *VinoCart) locateCup(ctx context.Context, n int, maxDev, maxWidth float64, progress *sampleProgress) (*cupTarget, error) {
 	start := time.Now()
-	objs, err := vc.sampleCups(ctx, n)
+	objs, err := vc.sampleCups(ctx, n, progress)
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +59,7 @@ func (vc *VinoCart) LocateCup(ctx context.Context) (*cupTarget, error) {
 	vc.logger.Infof("LocateCup batch 1 in %v: %v", time.Since(start), res)
 
 	if res.Verdict == cupNeedMore {
-		more, err := vc.sampleCups(ctx, n)
+		more, err := vc.sampleCups(ctx, n, progress)
 		if err != nil {
 			return nil, err
 		}
@@ -64,7 +80,7 @@ func (vc *VinoCart) LocateCup(ctx context.Context) (*cupTarget, error) {
 
 // sampleCups reads the cup camera n times. An entry is nil when that sample saw
 // no cup.
-func (vc *VinoCart) sampleCups(ctx context.Context, n int) ([]*viz.Object, error) {
+func (vc *VinoCart) sampleCups(ctx context.Context, n int, progress *sampleProgress) ([]*viz.Object, error) {
 	out := make([]*viz.Object, 0, n)
 	for i := 0; i < n; i++ {
 		if i > 0 {
@@ -84,8 +100,51 @@ func (vc *VinoCart) sampleCups(ctx context.Context, n int) ([]*viz.Object, error
 		default:
 			return nil, fmt.Errorf("too many objects %d", len(objects))
 		}
+		last := out[len(out)-1]
+		progress.sampled(last != nil && last.Size() > 0)
 	}
 	return out, nil
+}
+
+// sampleProgress reports pickup sampling to the status for the UI. A nil
+// *sampleProgress reports nothing.
+type sampleProgress struct {
+	vc     *VinoCart
+	total  int // samples in one batch
+	taken  int
+	active bool // a sample has seen something; status is "sampling"
+}
+
+// sampled records one sample. Progress starts at the first sample that sees
+// something and counts every sample taken in this LocateCup, capped at one
+// batch: if a second batch is needed, the UI stays at 100%.
+func (p *sampleProgress) sampled(detected bool) {
+	if p == nil {
+		return
+	}
+	p.taken++
+	if !p.active && !detected {
+		return
+	}
+	done := p.taken
+	if done > p.total {
+		done = p.total
+	}
+	p.vc.setSampleProgress(done, p.total)
+	if !p.active {
+		p.active = true
+		p.vc.setStatus("sampling")
+	}
+}
+
+// finish puts the status back to "looking" when sampling showed progress but
+// gave no pickup point. On success the caller moves on to "picking".
+func (p *sampleProgress) finish(found bool) {
+	if p == nil || !p.active || found {
+		return
+	}
+	p.vc.setSampleProgress(0, 0)
+	p.vc.setStatus("looking")
 }
 
 func cupObservations(objs []*viz.Object) []cupObservation {

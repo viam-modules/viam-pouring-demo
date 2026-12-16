@@ -2,14 +2,17 @@
   import type { Snippet } from "svelte";
   import PointCloud3D from "./PointCloud3D.svelte";
   import CameraFeed from "./CameraFeed.svelte";
-  import type { Joint, SegmentedObject } from "./types.js";
+  import type { SegmentedObject } from "./types.js";
 
   interface Props {
     statusBar: Snippet;
-    segmentedObjects: SegmentedObject[];
-    leftJoints: Joint[];
-    rightJoints: Joint[];
     status: string;
+    // Camera that watches the glass during the pour (the corner webcam).
+    pourCamName: string;
+    // The 3D cup view is only drawn while its data is being polled; with
+    // polling off it would just be an empty panel.
+    showPointCloud?: boolean;
+    segmentedObjects?: SegmentedObject[];
     cupHeightMm?: number;
     cupWidthMm?: number;
     leftStillImageUrl?: string | null;
@@ -18,18 +21,17 @@
 
   let {
     statusBar,
-    segmentedObjects,
-    leftJoints,
-    rightJoints,
     status,
+    pourCamName,
+    showPointCloud = false,
+    segmentedObjects = [],
     cupHeightMm = 0,
     cupWidthMm = 0,
     leftStillImageUrl = null,
     rightStillImageUrl = null,
   }: Props = $props();
 
-  const detectionStatuses = new Set(["manual mode", "standby", "looking"]);
-  const demoActive = $derived(!detectionStatuses.has(status));
+  const pouring = $derived(status === "pouring");
 </script>
 
 <main class="main-content">
@@ -37,32 +39,21 @@
     {@render statusBar()}
   </header>
 
-  {#if demoActive}
-    <section class="content-area cameras-only">
-      <div class="cam-area cam-full-top">
-        <CameraFeed
-          name="left-cam"
-          partID="xxx"
-          label="Left Camera"
-          stillImageUrl={leftStillImageUrl}
-        />
-      </div>
-      <div class="cam-area cam-full-bottom">
-        <CameraFeed
-          name="right-cam"
-          partID="xxx"
-          label="Right Camera"
-          stillImageUrl={rightStillImageUrl}
-        />
+  {#if pouring}
+    <section class="content-area pour-only">
+      <div class="cam-area">
+        <CameraFeed name={pourCamName} partID="xxx" label="Pour Camera" />
       </div>
     </section>
   {:else}
-    <section class="content-area debug-grid">
-      <div class="pcd-area">
-        <div class="pcd-view-wrap">
-          <PointCloud3D objects={segmentedObjects} {cupHeightMm} {cupWidthMm} />
+    <section class="content-area cameras" class:with-pcd={showPointCloud}>
+      {#if showPointCloud}
+        <div class="pcd-area">
+          <div class="pcd-view-wrap">
+            <PointCloud3D objects={segmentedObjects} {cupHeightMm} {cupWidthMm} />
+          </div>
         </div>
-      </div>
+      {/if}
       <div class="cam-area cam-top">
         <CameraFeed
           name="left-cam"
@@ -70,26 +61,6 @@
           label="Left Camera"
           stillImageUrl={leftStillImageUrl}
         />
-      </div>
-      <div class="table-area">
-        <table class="joint-table">
-          <thead>
-            <tr>
-              <th>Joint</th>
-              <th>Left Arm (°)</th>
-              <th>Right Arm (°)</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each leftJoints as _, i}
-              <tr>
-                <td class="joint-idx">{i}</td>
-                <td>{leftJoints[i]?.position.toFixed(2) ?? "—"}</td>
-                <td>{rightJoints[i]?.position.toFixed(2) ?? "—"}</td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
       </div>
       <div class="cam-area cam-bottom">
         <CameraFeed
@@ -132,32 +103,38 @@
     overflow: hidden;
   }
 
-  .content-area.cameras-only {
+  .content-area.pour-only {
     display: grid;
+    grid-template-rows: 1fr;
+  }
+
+  .content-area.cameras {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: 1fr 1fr;
     gap: 12px;
     align-items: stretch;
   }
 
-  .cam-full-top { grid-row: 1; }
-  .cam-full-bottom { grid-row: 2; }
+  .cam-top { grid-row: 1; }
+  .cam-bottom { grid-row: 2; }
 
-  .content-area.debug-grid {
-    display: grid;
+  .content-area.cameras.with-pcd {
     grid-template-columns: minmax(0, 35%) minmax(0, 1fr);
-    grid-template-rows: 1fr 1fr;
-    gap: 12px;
-    align-items: stretch;
+  }
+
+  .with-pcd .cam-top,
+  .with-pcd .cam-bottom {
+    grid-column: 2;
   }
 
   .pcd-area {
     grid-column: 1;
-    grid-row: 1;
+    grid-row: 1 / span 2;
     min-height: 0;
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 8px;
     overflow: hidden;
   }
 
@@ -174,60 +151,6 @@
   .pcd-view-wrap :global(.pcd-container) {
     flex: 1;
     min-height: 0;
-  }
-
-  .cam-top {
-    grid-column: 2;
-    grid-row: 1;
-  }
-
-  .table-area {
-    grid-column: 1;
-    grid-row: 2;
-    min-height: 0;
-    min-width: 0;
-    overflow: auto;
-    align-self: stretch;
-  }
-
-  .cam-bottom {
-    grid-column: 2;
-    grid-row: 2;
-  }
-
-  .joint-table {
-    border-collapse: collapse;
-    width: 100%;
-    background: #fff;
-    border-radius: 8px;
-    overflow: hidden;
-    font-family: "IBM Plex Mono", monospace;
-    font-size: 0.8rem;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
-  }
-
-  .joint-table th,
-  .joint-table td {
-    padding: 5px 10px;
-    text-align: left;
-  }
-
-  .joint-table th {
-    background: #f5f5f5;
-    font-weight: 600;
-    font-size: 0.7rem;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: #555;
-  }
-
-  .joint-table tr:not(:last-child) td {
-    border-bottom: 1px solid #eee;
-  }
-
-  .joint-table .joint-idx {
-    font-weight: 600;
-    color: #888;
   }
 
   .cam-area {

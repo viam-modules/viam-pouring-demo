@@ -164,7 +164,7 @@ func (vc *VinoCart) loopCycle(ctx context.Context, stopRequested func() bool) er
 		if stopRequested() {
 			return ctx.Err()
 		}
-		t, err := vc.LocateCup(ctx)
+		t, err := vc.LocateCup(ctx, true)
 		if err == nil {
 			target = t
 			break
@@ -200,7 +200,7 @@ func (vc *VinoCart) loopCycle(ctx context.Context, stopRequested func() bool) er
 		if stopRequested() {
 			return ctx.Err()
 		}
-		_, err := vc.LocateCup(ctx)
+		_, err := vc.LocateCup(ctx, false)
 		switch {
 		case errors.Is(err, errNoObjects):
 			absent++

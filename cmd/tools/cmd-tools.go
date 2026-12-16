@@ -135,7 +135,7 @@ func realMain() error {
 	case "full-demo-wait":
 		return vc.WaitForCupAndGo(ctx)
 	case "locate-cup":
-		t, err := vc.LocateCup(ctx)
+		t, err := vc.LocateCup(ctx, false)
 		if err != nil {
 			return err
 		}

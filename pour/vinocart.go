@@ -192,6 +192,9 @@ type VinoCart struct {
 
 	statusLock sync.Mutex
 	status     string
+	// Pickup sampling progress, for the UI while status is "sampling".
+	sampleDone  int
+	sampleTotal int
 
 	latestPour    time.Time
 	pourInspector *pourInsepctor
@@ -220,7 +223,15 @@ func (vc *VinoCart) Status(ctx context.Context) (map[string]interface{}, error) 
 }
 
 func (vc *VinoCart) statusMap() map[string]interface{} {
-	m := map[string]interface{}{"status": vc.getStatus(), "loop": vc.loopRunning()}
+	vc.statusLock.Lock()
+	status, done, total := vc.status, vc.sampleDone, vc.sampleTotal
+	vc.statusLock.Unlock()
+
+	m := map[string]interface{}{"status": status, "loop": vc.loopRunning()}
+	if status == "sampling" {
+		m["sample"] = done
+		m["samples"] = total
+	}
 	if e := vc.loopError(); e != "" {
 		m["loop_error"] = e
 	}
@@ -259,7 +270,7 @@ func (vc *VinoCart) DoCommand(ctx context.Context, cmd map[string]interface{}) (
 
 	if cmd["locate-cup"] == true {
 		// Samples the cup camera without moving, to check or tune pickup sampling.
-		t, err := vc.LocateCup(ctx)
+		t, err := vc.LocateCup(ctx, false)
 		if err != nil {
 			return nil, err
 		}
@@ -349,6 +360,12 @@ func (vc *VinoCart) getStatus() string {
 	vc.statusLock.Lock()
 	defer vc.statusLock.Unlock()
 	return vc.status
+}
+
+func (vc *VinoCart) setSampleProgress(done, total int) {
+	vc.statusLock.Lock()
+	defer vc.statusLock.Unlock()
+	vc.sampleDone, vc.sampleTotal = done, total
 }
 
 func (vc *VinoCart) setStatus(s string) {
@@ -611,7 +628,7 @@ func (vc *VinoCart) Touch(ctx context.Context) error {
 
 	// Several samples, not one: the pickup point is the median of the samples
 	// that agree (see LocateCup).
-	target, err := vc.LocateCup(ctx)
+	target, err := vc.LocateCup(ctx, true)
 	if err != nil {
 		return err
 	}
