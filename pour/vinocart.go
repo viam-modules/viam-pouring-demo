@@ -356,12 +356,6 @@ func (vc *VinoCart) DoCommand(ctx context.Context, cmd map[string]interface{}) (
 	return nil, fmt.Errorf("need a command")
 }
 
-func (vc *VinoCart) getStatus() string {
-	vc.statusLock.Lock()
-	defer vc.statusLock.Unlock()
-	return vc.status
-}
-
 func (vc *VinoCart) setSampleProgress(done, total int) {
 	vc.statusLock.Lock()
 	defer vc.statusLock.Unlock()
