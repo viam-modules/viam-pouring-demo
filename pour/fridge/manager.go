@@ -183,7 +183,8 @@ func (m *Manager) Select(id string) error {
 		if s.Fault != "" {
 			return fmt.Errorf("fridge needs attention: %s", s.Fault)
 		}
-		if !m.available(s, id) && !(s.Transit != nil && s.Transit.Beverage == id) {
+		inTransit := s.Transit != nil && s.Transit.Beverage == id
+		if !m.available(s, id) && !inTransit {
 			return fmt.Errorf("%q is not available", id)
 		}
 		if s.Staged() == id {
