@@ -27,7 +27,7 @@ type cupTarget struct {
 	Consensus cupConsensus
 }
 
-// LocateCup samples the SAM3 cup camera pickup_samples times (default 5). If
+// LocateCup samples the SAM3 cup camera pickup_samples times (default 3). If
 // the samples disagree by more than pickup_max_deviation_mm, it takes the same
 // number again and keeps only the samples that agree. It returns errNoObjects
 // when most samples see no cup and errCupUnstable when the samples still do not

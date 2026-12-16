@@ -37,21 +37,21 @@ The following attributes must be specified:
 
 Before every pickup the cart samples the SAM3 merged-cup camera several times instead of trusting a single frame:
 
-1. It takes `pickup_samples` samples (default 5), `pickup_sample_interval_ms` apart (default 100).
+1. It takes `pickup_samples` samples (default 3), `pickup_sample_interval_ms` apart (default 100).
 2. If every sample sees the glass and every sample's center is within `pickup_max_deviation_mm` (default 10) of the median in X/Y, it picks up at the median.
 3. Otherwise it takes the same number of samples again, drops the samples that are more than `pickup_max_deviation_mm` from the median, and picks up at the median of the rest, as long as at least 70% of all samples agree.
 4. If half or more of the samples see no glass, there is no glass. If the samples still don't agree, it does not pick up (`cup position unstable`).
 
 Only X/Y is used for the pickup point; the grip height comes from `cup_height` and `cup_grip_height_offset`.
 
-**Loop mode** picks up the glass as soon as the samples agree on one, with no button press: it pours, puts the glass back, waits for it to be taken away, and starts watching again. Turn it on with `"loop": true` in the config, or at runtime with DoCommand:
+**Loop mode** picks up the glass as soon as the samples agree on one, with no button press: it pours, puts the glass back, waits for it to be taken away, and starts watching again. The glass counts as taken away only after two looks in a row find nothing, so a filled glass that drops out of the segmentation for a moment is not poured into again. If picking up, pouring or putting back fails, loop mode turns itself off (status goes to `manual mode` and `loop_error` says why); check the cart and turn it back on. Turn it on with `"loop": true` in the config, or at runtime with DoCommand:
 
 | Command | Effect |
 | --- | --- |
 | `{"loop": true}` | Start loop mode. |
 | `{"loop": false}` | Stop loop mode once it is idle; a glass already picked up is still poured and put back. |
 | `{"stop": true}` | Stop both arms and turn loop mode off. |
-| `{"status": true}` | Returns `status` and `loop`. |
+| `{"status": true}` | Returns `status`, `loop`, and `loop_error` if loop mode last stopped on a failure. |
 | `{"locate-cup": true}` | Sample the cup without moving and return the pickup point, sample counts and spread. Useful for tuning `pickup_max_deviation_mm`. |
 
 While loop mode is running, every other command is refused.

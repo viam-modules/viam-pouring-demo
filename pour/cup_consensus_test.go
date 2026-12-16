@@ -119,3 +119,31 @@ func TestMedian(t *testing.T) {
 		t.Fatalf("empty median = %v", got)
 	}
 }
+
+func TestJudgeCupSamplesThreeSampleBatches(t *testing.T) {
+	// Default batch size is 3.
+	stable := []cupObservation{seen(500, 100), seen(503, 101), seen(499, 98)}
+	if res := judgeCupSamples(stable, 10, false); res.Verdict != cupStable {
+		t.Fatalf("3 agreeing: verdict = %v, want stable (%v)", res.Verdict, res)
+	}
+
+	if res := judgeCupSamples([]cupObservation{seen(500, 100), missed(), missed()}, 10, false); res.Verdict != cupAbsent {
+		t.Fatalf("1 of 3 seen: verdict = %v, want absent", res.Verdict)
+	}
+
+	// One outlier in the first 3 means 3 more; 5 of 6 agreeing is enough.
+	obs := []cupObservation{seen(500, 100), seen(540, 100), seen(501, 99)}
+	if res := judgeCupSamples(obs, 10, false); res.Verdict != cupNeedMore {
+		t.Fatalf("outlier: verdict = %v, want need-more (%v)", res.Verdict, res)
+	}
+	obs = append(obs, seen(500, 101), seen(499, 100), seen(502, 100))
+	if res := judgeCupSamples(obs, 10, true); res.Verdict != cupStable {
+		t.Fatalf("5 of 6: verdict = %v, want stable (%v)", res.Verdict, res)
+	}
+
+	// Only 4 of 6 agree: below 70%.
+	obs = []cupObservation{seen(500, 100), seen(540, 100), seen(501, 99), seen(460, 100), seen(499, 100), seen(500, 101)}
+	if res := judgeCupSamples(obs, 10, true); res.Verdict != cupUnstable {
+		t.Fatalf("4 of 6: verdict = %v, want unstable (%v)", res.Verdict, res)
+	}
+}

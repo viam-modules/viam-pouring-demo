@@ -187,6 +187,7 @@ type VinoCart struct {
 
 	loopLock sync.Mutex
 	loop     *loopRun // non-nil while the loop is running
+	loopErr  string   // why the loop last stopped on a failure
 	manual   int      // manual DoCommands in progress
 
 	statusLock sync.Mutex
@@ -219,7 +220,11 @@ func (vc *VinoCart) Status(ctx context.Context) (map[string]interface{}, error) 
 }
 
 func (vc *VinoCart) statusMap() map[string]interface{} {
-	return map[string]interface{}{"status": vc.getStatus(), "loop": vc.loopRunning()}
+	m := map[string]interface{}{"status": vc.getStatus(), "loop": vc.loopRunning()}
+	if e := vc.loopError(); e != "" {
+		m["loop_error"] = e
+	}
+	return m
 }
 
 func (vc *VinoCart) DoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {
