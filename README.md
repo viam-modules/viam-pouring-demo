@@ -33,7 +33,7 @@ The following attributes must be specified:
 | `delta_y_neg`              | float64 | **Required** | A skew parameter used to adjust the postions of cups when translating from pixel space into the world. |
 | `cpu_threads`              | int     | Optional     | Number of threads to use for motion planning. Half the availible threads will be used if unsupplied.
 
-## Cup pickup sampling and auto pickup
+## Cup pickup sampling and loop mode
 
 Before every pickup the cart samples the SAM3 merged-cup camera several times instead of trusting a single frame:
 
@@ -44,17 +44,17 @@ Before every pickup the cart samples the SAM3 merged-cup camera several times in
 
 Only X/Y is used for the pickup point; the grip height comes from `cup_height` and `cup_grip_height_offset`.
 
-**Auto pickup** picks up the glass as soon as the samples agree on one, with no button press: it pours, puts the glass back, waits for it to be taken away, and starts watching again. Turn it on with `"auto_pickup": true` in the config (the old `"loop": true` does the same), or at runtime with DoCommand:
+**Loop mode** picks up the glass as soon as the samples agree on one, with no button press: it pours, puts the glass back, waits for it to be taken away, and starts watching again. Turn it on with `"loop": true` in the config, or at runtime with DoCommand:
 
 | Command | Effect |
 | --- | --- |
-| `{"auto-pickup": true}` | Start auto pickup. |
-| `{"auto-pickup": false}` | Stop auto pickup once it is idle; a glass already picked up is still poured and put back. |
-| `{"stop": true}` | Stop both arms and turn auto pickup off. |
-| `{"status": true}` | Returns `status` and `auto_pickup`. |
+| `{"loop": true}` | Start loop mode. |
+| `{"loop": false}` | Stop loop mode once it is idle; a glass already picked up is still poured and put back. |
+| `{"stop": true}` | Stop both arms and turn loop mode off. |
+| `{"status": true}` | Returns `status` and `loop`. |
 | `{"locate-cup": true}` | Sample the cup without moving and return the pickup point, sample counts and spread. Useful for tuning `pickup_max_deviation_mm`. |
 
-While auto pickup is running, every other command is refused.
+While loop mode is running, every other command is refused.
 
 ## Wine cart kiosk setup
 

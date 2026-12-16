@@ -1,0 +1,186 @@
+package pour
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"time"
+)
+
+// loopPollInterval is the pause between looks while the loop waits for a glass
+// to be placed or removed.
+const loopPollInterval = 500 * time.Millisecond
+
+// loopRun is one run of the loop.
+type loopRun struct {
+	cancel context.CancelFunc
+	// stop asks the loop to exit at its next idle point, so a glass already in
+	// the gripper is still poured and put back.
+	stop atomic.Bool
+	done chan struct{}
+}
+
+// StartLoop starts the loop, or keeps a stopping one running.
+// It fails while a manual command is moving the arms.
+func (vc *VinoCart) StartLoop() error {
+	vc.loopLock.Lock()
+	defer vc.loopLock.Unlock()
+
+	if vc.loop != nil {
+		vc.loop.stop.Store(false)
+		return nil
+	}
+	if vc.manual > 0 {
+		return errors.New("a manual command is running; try loop again when it finishes")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	run := &loopRun{cancel: cancel, done: make(chan struct{})}
+	vc.loop = run
+
+	go func() {
+		defer close(run.done)
+		for {
+			vc.runLoop(ctx, run)
+
+			vc.loopLock.Lock()
+			if ctx.Err() == nil && !run.stop.Load() {
+				// Turned back on while it was stopping: keep going.
+				vc.loopLock.Unlock()
+				continue
+			}
+			if vc.loop == run {
+				vc.loop = nil
+			}
+			vc.loopLock.Unlock()
+			break
+		}
+		vc.setStatus("manual mode")
+	}()
+	return nil
+}
+
+// StopLoop asks the loop to exit once it is idle.
+func (vc *VinoCart) StopLoop() {
+	vc.loopLock.Lock()
+	defer vc.loopLock.Unlock()
+	if vc.loop != nil {
+		vc.loop.stop.Store(true)
+	}
+}
+
+// killLoop cancels the loop at once and waits for it.
+func (vc *VinoCart) killLoop() {
+	vc.loopLock.Lock()
+	run := vc.loop
+	vc.loopLock.Unlock()
+	if run == nil {
+		return
+	}
+	run.cancel()
+	<-run.done
+}
+
+// beginManualCommand marks a manual command as running, so the loop cannot start
+// under it. It fails while the loop is running.
+func (vc *VinoCart) beginManualCommand() (release func(), err error) {
+	vc.loopLock.Lock()
+	defer vc.loopLock.Unlock()
+	if vc.loop != nil {
+		return nil, errors.New(`loop is running; send {"loop": false} first (only status, stop and loop are allowed)`)
+	}
+	vc.manual++
+	return func() {
+		vc.loopLock.Lock()
+		vc.manual--
+		vc.loopLock.Unlock()
+	}, nil
+}
+
+func (vc *VinoCart) loopRunning() bool {
+	vc.loopLock.Lock()
+	defer vc.loopLock.Unlock()
+	return vc.loop != nil
+}
+
+func (vc *VinoCart) runLoop(ctx context.Context, run *loopRun) {
+	vc.logger.Infof("loop started")
+	defer vc.logger.Infof("loop stopped")
+
+	stopRequested := func() bool { return ctx.Err() != nil || run.stop.Load() }
+	for !stopRequested() {
+		if err := vc.loopCycle(ctx, stopRequested); err != nil {
+			vc.logger.Errorf("loop: %v", err)
+			if sleepCtx(ctx, loopPollInterval) != nil {
+				return
+			}
+		}
+	}
+}
+
+// WaitForCupAndGo runs one loop cycle: wait for a glass the samples
+// agree on, pick it up, pour, put it back, and wait for it to be taken away.
+func (vc *VinoCart) WaitForCupAndGo(ctx context.Context) error {
+	return vc.loopCycle(ctx, func() bool { return ctx.Err() != nil })
+}
+
+func (vc *VinoCart) loopCycle(ctx context.Context, stopRequested func() bool) error {
+	vc.setStatus("looking")
+
+	// Park the arms out of the camera's view once, then only watch the camera
+	// until a glass is placed.
+	if err := vc.Reset(ctx); err != nil {
+		return err
+	}
+
+	var target *cupTarget
+	for target == nil {
+		if stopRequested() {
+			return ctx.Err()
+		}
+		t, err := vc.LocateCup(ctx)
+		switch {
+		case err == nil:
+			target = t
+		case errors.Is(err, errNoObjects), errors.Is(err, errCupUnstable):
+			vc.logger.Debugf("loop waiting for a glass: %v", err)
+			if err := sleepCtx(ctx, loopPollInterval); err != nil {
+				return err
+			}
+		default:
+			return err
+		}
+	}
+
+	if err := vc.pickUpCup(ctx, target); err != nil {
+		return err
+	}
+	if err := vc.PourPrep(ctx); err != nil {
+		return err
+	}
+	if err := vc.Pour(ctx); err != nil {
+		return err
+	}
+	if err := vc.PutBack(ctx); err != nil {
+		return err
+	}
+
+	vc.setStatus("waiting")
+	vc.logger.Infof("waiting for the glass to be taken away")
+	for {
+		if stopRequested() {
+			return ctx.Err()
+		}
+		_, err := vc.LocateCup(ctx)
+		switch {
+		case errors.Is(err, errNoObjects):
+			return nil
+		case err == nil, errors.Is(err, errCupUnstable):
+			if err := sleepCtx(ctx, loopPollInterval); err != nil {
+				return err
+			}
+		default:
+			return err
+		}
+	}
+}

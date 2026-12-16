@@ -159,9 +159,9 @@ func NewVinoCart(ctx context.Context, conf *Config, c *Pour1Components, client r
 	}()
 
 	// Started last so a failed construction never leaves the loop running.
-	if conf.autoPickup() {
+	if conf.Loop {
 		vc.status = "starting"
-		if err := vc.StartAutoPickup(); err != nil {
+		if err := vc.StartLoop(); err != nil {
 			return nil, err
 		}
 	}
@@ -185,8 +185,8 @@ type VinoCart struct {
 	cupTop          *referenceframe.LinkInFrame
 	pourExtraFrames []*referenceframe.LinkInFrame
 
-	autoLock sync.Mutex
-	auto     *autoRun // non-nil while auto pickup is running
+	loopLock sync.Mutex
+	loop     *loopRun // non-nil while the loop is running
 	manual   int      // manual DoCommands in progress
 
 	statusLock sync.Mutex
@@ -204,7 +204,7 @@ func (vc *VinoCart) Name() resource.Name {
 }
 
 func (vc *VinoCart) Close(ctx context.Context) error {
-	vc.killAutoPickup()
+	vc.killLoop()
 
 	var viamClientErr error
 	if vc.viamClient != nil {
@@ -219,7 +219,7 @@ func (vc *VinoCart) Status(ctx context.Context) (map[string]interface{}, error) 
 }
 
 func (vc *VinoCart) statusMap() map[string]interface{} {
-	return map[string]interface{}{"status": vc.getStatus(), "auto_pickup": vc.autoPickupRunning()}
+	return map[string]interface{}{"status": vc.getStatus(), "loop": vc.loopRunning()}
 }
 
 func (vc *VinoCart) DoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {
@@ -228,24 +228,24 @@ func (vc *VinoCart) DoCommand(ctx context.Context, cmd map[string]interface{}) (
 	}
 
 	if cmd["stop"] == true {
-		// Stop also turns auto pickup off so the arms don't start again by themselves.
-		vc.StopAutoPickup()
+		// Stop also turns the loop off so the arms don't start again by themselves.
+		vc.StopLoop()
 		return nil, multierr.Combine(vc.c.Arm.Stop(ctx, nil), vc.c.BottleArm.Stop(ctx, nil))
 	}
 
-	if on, ok := cmd["auto-pickup"].(bool); ok {
+	if on, ok := cmd["loop"].(bool); ok {
 		if on {
-			if err := vc.StartAutoPickup(); err != nil {
+			if err := vc.StartLoop(); err != nil {
 				return nil, err
 			}
 		} else {
 			// Exits once idle: a glass already picked up is still poured and put back.
-			vc.StopAutoPickup()
+			vc.StopLoop()
 		}
 		return vc.statusMap(), nil
 	}
 
-	// Claims the arms for this command; fails while auto pickup is running.
+	// Claims the arms for this command; fails while the loop is running.
 	release, err := vc.beginManualCommand()
 	if err != nil {
 		return nil, err

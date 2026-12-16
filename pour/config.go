@@ -78,12 +78,10 @@ type Config struct {
 	PourGlassFindService string `json:"pour_glass_find_service"`
 	GlassFullnessService string `json:"glass_fullness_service"`
 
-	// Loop is the old name for AutoPickup and behaves the same way.
+	// Loop starts the cart running on its own: it watches the cup camera and,
+	// once the samples agree on a glass, picks it up, pours and puts it back
+	// with no button press. It can also be toggled with the "loop" command.
 	Loop bool `json:"loop"`
-	// AutoPickup starts the cart in auto pickup mode: it watches the cup camera
-	// and, once the samples agree on a glass, picks it up, pours and puts it back
-	// with no button press. It can also be toggled with the "auto-pickup" command.
-	AutoPickup bool `json:"auto_pickup"`
 
 	// PickupSamples is how many cup-camera samples are taken before a pickup
 	// (default 5). If they disagree, the same number again is taken.
@@ -164,10 +162,6 @@ func (c *Config) cupWidth() float64 {
 		return c.CupWidth
 	}
 	return c.CupHeight * .6
-}
-
-func (c *Config) autoPickup() bool {
-	return c.AutoPickup || c.Loop
 }
 
 func (c *Config) pickupSamples() int {
