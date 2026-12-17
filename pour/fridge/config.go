@@ -161,6 +161,19 @@ type Config struct {
 	// BottleWidthMm is the bottle diameter used for collision geometry.
 	BottleWidthMm float64 `json:"bottle_width_mm,omitempty"`
 
+	// PourAfterSelect runs the full demo once a guest's selection is staged
+	// (or at once if it already is), when a glass is on the table. Manual
+	// mode only: in loop mode the loop pours whenever a glass shows up.
+	PourAfterSelect bool `json:"pour_after_select,omitempty"`
+
+	// StageLabelTurnDeg is how far a bottle is turned about its axis
+	// between the fridge and the stage, in gripper-angle degrees (positive
+	// turns it clockwise seen from above). Bottles stand in the fridge with
+	// their labels facing the front; at the stage the label faces this much
+	// further round, toward the guest. The turn is undone on the way back,
+	// so a returned bottle faces the front again. Default 0.
+	StageLabelTurnDeg float64 `json:"stage_label_turn_deg,omitempty"`
+
 	// GripThetaDeg rotates the top-down gripper about vertical (world
 	// frame). The stage can override it.
 	GripThetaDeg float64 `json:"grip_theta_deg,omitempty"`
@@ -513,6 +526,10 @@ type Spot struct {
 	// Base is the center of the bottle's base.
 	Base         Point
 	GripThetaDeg float64
+	// LabelDeg is which way a bottle's label faces at this spot, in the
+	// same angle units as GripThetaDeg: 0 in the fridge (the front), the
+	// stage label turn at the stage.
+	LabelDeg float64
 	// ClearZ is the world Z a bottle's base must rise above to leave this
 	// spot: the cover or fridge walls for a hole, the surface for the stage.
 	ClearZ float64
@@ -546,11 +563,29 @@ func (p Point) Scale(k float64) Point { return p.scale(k) }
 
 // StageSpot is the stage location.
 func (c *Config) StageSpot() Spot {
-	s := Spot{Name: Stage, Base: Point{c.Stage.X, c.Stage.Y, c.Stage.Z}, GripThetaDeg: c.GripThetaDeg, ClearZ: c.Stage.Z, Axis: Up}
+	s := Spot{Name: Stage, Base: Point{c.Stage.X, c.Stage.Y, c.Stage.Z}, GripThetaDeg: c.GripThetaDeg, LabelDeg: c.StageLabelTurnDeg, ClearZ: c.Stage.Z, Axis: Up}
 	if c.Stage.GripThetaDeg != nil {
 		s.GripThetaDeg = *c.Stage.GripThetaDeg
 	}
 	return s
+}
+
+// PlaceTheta is the gripper angle that puts a bottle picked at from (with
+// from's angle) down at to with its label facing to's way. The label keeps
+// its angle relative to the gripper while held, so the gripper turns by
+// the difference in label directions. Result in (-180, 180].
+func PlaceTheta(from, to Spot) float64 {
+	return wrapDeg(from.GripThetaDeg + to.LabelDeg - from.LabelDeg)
+}
+
+func wrapDeg(d float64) float64 {
+	d = math.Mod(d, 360)
+	if d <= -180 {
+		d += 360
+	} else if d > 180 {
+		d -= 360
+	}
+	return d
 }
 
 // GripPoint is where the fingers close on bev standing at s: up the

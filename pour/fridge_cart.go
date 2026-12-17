@@ -37,14 +37,26 @@ func (vc *VinoCart) releaseMotion() {
 // sequences run under one, so stop ends the whole sequence, not just the
 // move in progress.
 func (vc *VinoCart) stoppable(parent context.Context) (context.Context, func()) {
+	return vc.stoppableHalting(parent, true)
+}
+
+type stopEntry struct {
+	cancel context.CancelFunc
+	// halt: stopping this faults the fridge (a fridge sequence).
+	halt bool
+}
+
+// stoppableHalting is stoppable; halt says whether stopping it should
+// fault the fridge (true for fridge moves, false for a pour).
+func (vc *VinoCart) stoppableHalting(parent context.Context, halt bool) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(parent)
 	vc.stopMu.Lock()
 	if vc.stopCancels == nil {
-		vc.stopCancels = map[int]context.CancelFunc{}
+		vc.stopCancels = map[int]stopEntry{}
 	}
 	vc.stopSeq++
 	id := vc.stopSeq
-	vc.stopCancels[id] = cancel
+	vc.stopCancels[id] = stopEntry{cancel: cancel, halt: halt}
 	vc.stopMu.Unlock()
 	return ctx, func() {
 		vc.stopMu.Lock()
@@ -54,17 +66,19 @@ func (vc *VinoCart) stoppable(parent context.Context) (context.Context, func()) 
 	}
 }
 
-// stopFridgeSequences cancels every running fridge sequence and reports
-// whether there was one.
+// stopFridgeSequences cancels every running stoppable sequence and reports
+// whether one of them was a fridge move (so the fridge should halt).
 func (vc *VinoCart) stopFridgeSequences() bool {
+	vc.pourPending.Store(false)
 	vc.stopMu.Lock()
 	defer vc.stopMu.Unlock()
-	stopped := len(vc.stopCancels) > 0
-	for id, cancel := range vc.stopCancels {
-		cancel()
+	halt := false
+	for id, e := range vc.stopCancels {
+		e.cancel()
+		halt = halt || e.halt
 		delete(vc.stopCancels, id)
 	}
-	return stopped
+	return halt
 }
 
 func (vc *VinoCart) withMotion(ctx context.Context, f func() error) error {
@@ -89,6 +103,7 @@ func (vc *VinoCart) initFridge() error {
 	}
 	vc.fridge = m
 	vc.fridgeRobot = &fridgeRobot{vc: vc, cfg: vc.conf.Fridge}
+	vc.pourKick = make(chan struct{}, 1)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	vc.fridgeCancel = cancel
@@ -117,17 +132,26 @@ func (vc *VinoCart) fridgeWorker(ctx context.Context) {
 			timer.Stop()
 			return
 		case <-vc.fridge.Kick():
+		case <-vc.pourKick:
 		case <-timer.C:
 		}
 		timer.Stop()
 
-		if !vc.fridge.NeedsWork() {
+		if !vc.fridge.NeedsWork() && !vc.pourPending.Load() {
 			continue
 		}
 		if err := vc.acquireMotion(ctx); err != nil {
 			return
 		}
 		err := vc.fridgeStepLocked(ctx)
+		if err != nil {
+			vc.pourPending.Store(false) // don't pour after a failed swap
+		} else if vc.pourPending.Load() && !vc.fridge.NeedsWork() {
+			vc.pourPending.Store(false)
+			if perr := vc.pourSelected(ctx); perr != nil {
+				vc.logger.Errorf("pour after selection: %v", perr)
+			}
+		}
 		vc.releaseMotion()
 		if err != nil {
 			vc.logger.Errorf("fridge: %v", err)
@@ -137,6 +161,31 @@ func (vc *VinoCart) fridgeWorker(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// pourSelected runs the full demo for a guest's staged selection, if a
+// glass is on the table. Call it with the motion lock held.
+func (vc *VinoCart) pourSelected(ctx context.Context) error {
+	s := vc.fridge.Snapshot()
+	if s.Fault != "" || s.Staged() == "" {
+		return nil
+	}
+	if vc.loopCancel != nil {
+		return nil // the loop pours
+	}
+	cups, err := vc.FindCups(ctx)
+	if err != nil {
+		return err
+	}
+	if len(cups) == 0 {
+		vc.logger.Infof("fridge: %q is staged; no glass on the table, so not pouring", s.Staged())
+		return nil
+	}
+	vc.logger.Infof("fridge: %q is staged and a glass is waiting; running the demo", s.Staged())
+	ctx, done := vc.stoppableHalting(ctx, false)
+	defer done()
+	defer vc.setStatus("manual mode")
+	return vc.FullDemo(ctx)
 }
 
 // fridgeStepLocked runs one Step with the motion lock held, showing what the
@@ -240,6 +289,13 @@ func (vc *VinoCart) fridgeDoCommand(ctx context.Context, cmd map[string]interfac
 			return nil, true, fmt.Errorf("select-beverage must be a beverage id")
 		}
 		err = vc.fridge.Select(id)
+		if err == nil && vc.conf.Fridge.PourAfterSelect && vc.loopCancel == nil {
+			vc.pourPending.Store(true)
+			select {
+			case vc.pourKick <- struct{}{}:
+			default:
+			}
+		}
 	case cmd["fridge-set"] != nil:
 		args, ok := cmd["fridge-set"].(map[string]interface{})
 		if !ok {

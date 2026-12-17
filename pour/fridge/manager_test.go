@@ -18,14 +18,15 @@ func (l testLogger) Warnf(f string, a ...interface{})  { l.t.Logf("WARN "+f, a..
 func (l testLogger) Errorf(f string, a ...interface{}) { l.t.Logf("ERROR "+f, a...) }
 
 type fakeRobot struct {
-	calls      []string
-	holding    bool
-	pickErr    error
-	carryErr   error
-	finishes   int
-	observes   int
-	observeErr error
-	raiseErr   error
+	calls       []string
+	holding     bool
+	pickErr     error
+	carryErr    error
+	finishes    int
+	observes    int
+	observeErr  error
+	raiseErr    error
+	placeThetas []float64
 }
 
 func (r *fakeRobot) Pick(ctx context.Context, from Spot, bev Beverage, others []Occupied) error {
@@ -44,6 +45,7 @@ func (r *fakeRobot) Pick(ctx context.Context, from Spot, bev Beverage, others []
 
 func (r *fakeRobot) Carry(ctx context.Context, to Spot, bev Beverage, others []Occupied) error {
 	r.calls = append(r.calls, "carry "+to.Name)
+	r.placeThetas = append(r.placeThetas, to.GripThetaDeg)
 	return r.carryErr
 }
 
@@ -826,5 +828,48 @@ func TestRecoverReleasingHoldingRaisesAtDestination(t *testing.T) {
 	}
 	if len(r.calls) < 2 || r.calls[0] != "raise:stage" || !strings.HasPrefix(r.calls[1], "carry") {
 		t.Fatalf("%v", r.calls)
+	}
+}
+
+func TestLabelTurnAndReturn(t *testing.T) {
+	cfg := testConfig()
+	cfg.GripThetaDeg = 10
+	cfg.StageLabelTurnDeg = 90
+	m, _ := newTestManager(t, cfg, filepath.Join(t.TempDir(), "s.json"))
+	r := &fakeRobot{}
+	if err := m.SetLocation(Stage, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Fridge -> stage: the gripper turns +90 so the label faces the guest.
+	if err := m.Select("white"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Step(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.placeThetas[len(r.placeThetas)-1]; got != 100 {
+		t.Fatalf("to stage %v, want 100", got)
+	}
+	// Stage -> fridge (picked at the stage's angle 10): turn back -90.
+	if err := m.RequestReturn(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Step(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.placeThetas[len(r.placeThetas)-1]; got != -80 {
+		t.Fatalf("to fridge %v, want -80", got)
+	}
+}
+
+func TestPlaceThetaWraps(t *testing.T) {
+	if got := PlaceTheta(Spot{GripThetaDeg: 170}, Spot{LabelDeg: 90}); got != -100 {
+		t.Fatal(got)
+	}
+	if got := PlaceTheta(Spot{GripThetaDeg: -170, LabelDeg: 90}, Spot{}); got != 100 {
+		t.Fatal(got)
+	}
+	if got := PlaceTheta(Spot{GripThetaDeg: 5}, Spot{}); got != 5 {
+		t.Fatal(got)
 	}
 }

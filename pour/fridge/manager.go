@@ -468,7 +468,8 @@ func (m *Manager) move(ctx context.Context, r Robot, from, to string) error {
 	m.logger.Infof("fridge: moving %q from %q to %q", id, from, to)
 
 	if err := m.commit(func(s *State) error {
-		s.Transit = &Transit{Beverage: id, From: from, To: to, Phase: PhasePicking, Started: m.now()}
+		theta := PlaceTheta(fromSpot, toSpot)
+		s.Transit = &Transit{Beverage: id, From: from, To: to, Phase: PhasePicking, Started: m.now(), PlaceThetaDeg: &theta}
 		return nil
 	}); err != nil {
 		return err
@@ -533,6 +534,10 @@ func (m *Manager) finishMove(ctx context.Context, r Robot, to *Spot) error {
 		s = m.Snapshot()
 	}
 	bev := m.bev(t.Beverage)
+	if t.PlaceThetaDeg != nil {
+		// Turn the bottle so its label faces the destination's way.
+		toSpot.GripThetaDeg = *t.PlaceThetaDeg
+	}
 
 	if t.Phase == PhaseCarrying {
 		if err := r.Carry(ctx, toSpot, bev, m.others(s, t.To)); err != nil {

@@ -205,10 +205,14 @@ type VinoCart struct {
 	fridgeCancel context.CancelFunc
 	fridgeWG     sync.WaitGroup
 
-	// Contexts of running fridge sequences, cancelled by the stop command.
+	// Contexts of running sequences, cancelled by the stop command.
 	stopMu      sync.Mutex
 	stopSeq     int
-	stopCancels map[int]context.CancelFunc
+	stopCancels map[int]stopEntry
+
+	// A guest's selection is waiting to be poured (pour_after_select).
+	pourPending atomic.Bool
+	pourKick    chan struct{}
 }
 
 // setBottleHeight places the bottle-top frame for a bottle of the given

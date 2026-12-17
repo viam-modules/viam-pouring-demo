@@ -31,6 +31,10 @@ type Transit struct {
 	To       string    `json:"to"`
 	Phase    string    `json:"phase"`
 	Started  time.Time `json:"started"`
+	// PlaceThetaDeg is the gripper angle to place with, chosen when the move
+	// started so the label ends up facing the destination's way (see
+	// Config.StageLabelTurnDeg). Nil: the destination's own angle.
+	PlaceThetaDeg *float64 `json:"place_theta_deg,omitempty"`
 }
 
 // State is what is persisted to disk.
