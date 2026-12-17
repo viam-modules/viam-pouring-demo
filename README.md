@@ -42,7 +42,9 @@ Before every pickup the cart samples the SAM3 merged-cup camera several times in
 3. Otherwise it takes the same number of samples again, drops the samples that are more than `pickup_max_deviation_mm` from the median, and picks up at the median of the rest, as long as at least 70% of all samples agree.
 4. If half or more of the samples see no glass, there is no glass. If the samples still don't agree, it does not pick up (`cup position unstable`).
 
-A sample wider than `pickup_max_width_mm` (default 1.5 × `cup_width`) is not used for the position: it is a glass plus something else, such as a hand placing it, or the depth cloud still settling right after the glass is set down. It still counts as "something is there", so it never makes the spot look empty.
+A sample is not used for the position when it is wider than `pickup_max_width_mm` (default 1.65 × `cup_width`: a glass plus something else, such as a hand placing it, or the depth cloud still settling right after the glass is set down) or shorter than `pickup_min_height_mm` (default 0.75 × `cup_height`: only part of the glass, whose center is off). Either still counts as "something is there", so it never makes the spot look empty. The samples that agree on position must also agree on height and width within `pickup_max_shape_deviation_mm` (default 20).
+
+On the pickup path, once the samples agree, one more batch must find the glass within `pickup_max_deviation_mm` of the same place before the arm moves, and that batch's position is used. This catches a glass that was just set down. It costs one batch (about 3 seconds); set `pickup_no_confirm: true` to skip it.
 
 Only X/Y is used for the pickup point; the grip height comes from `cup_height` and `cup_grip_height_offset`. The obstacle the arm plans around is a `cup_width` × `cup_width` × `cup_height` box at that point, sized from the config rather than the camera cloud.
 

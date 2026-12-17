@@ -22,19 +22,45 @@ const (
 	pickupMinInlierFraction = 0.7
 
 	// defaultPickupMaxWidthFactor times cup_width is the widest cloud still
-	// taken as a glass alone. A glass sitting still measures up to ~1.3x
-	// cup_width (partial, noisy cloud); a hand placing it, or the RealSense
-	// depth still settling just after it is set down, gives 1.6-2.2x.
-	defaultPickupMaxWidthFactor = 1.5
+	// taken as a glass alone. Measured with an 80mm cup_width: a glass sitting
+	// still reads 82-131mm wide (vino1 and vino2), a hand placing it or the
+	// depth still settling just after it is set down reads 136-174mm.
+	defaultPickupMaxWidthFactor = 1.65
+
+	// defaultPickupMinHeightFactor times cup_height is the shortest cloud still
+	// taken as the whole glass. A glass sitting still reads 118-154mm tall with
+	// a 109mm cup_height; clouds of 57-77mm are part of it (occluded, or seen
+	// by one camera only), and their bounding-box center is off.
+	defaultPickupMinHeightFactor = 0.75
+
+	// defaultPickupMaxShapeDeviationMM is how far an agreeing sample's height
+	// and width may each be from the agreeing samples' medians. A glass sitting
+	// still varies by about +-12mm in width and +-5mm in height.
+	defaultPickupMaxShapeDeviationMM = 20.0
 )
 
+// cupLimits are the checks a sample must pass to count toward the pickup
+// point. A zero MaxWidth, MinHeight or MaxShapeDeviation turns that check off.
+type cupLimits struct {
+	// MaxDeviation: XY distance (mm) from the median position.
+	MaxDeviation float64
+	// MaxWidth: widest cloud taken as a glass alone (mm).
+	MaxWidth float64
+	// MinHeight: shortest cloud taken as the whole glass (mm).
+	MinHeight float64
+	// MaxShapeDeviation: height and width distance (mm) from the agreeing
+	// samples' medians.
+	MaxShapeDeviation float64
+}
+
 // cupObservation is one sample of the cup camera: whether a cup cloud came
-// back, and if so the center of its bounding box in the world frame (mm) and
-// its width (mean of the X and Y extents, mm).
+// back, and if so the center of its bounding box in the world frame (mm), its
+// width (mean of the X and Y extents, mm) and its height (Z extent, mm).
 type cupObservation struct {
 	Detected bool
 	Center   r3.Vector
 	Width    float64
+	Height   float64
 }
 
 type cupVerdict int
@@ -77,8 +103,13 @@ type cupConsensus struct {
 	Detected int
 	// Oversized counts detected samples wider than MaxWidth: something is
 	// there, but not a glass on its own (a hand, or a cloud still settling).
-	// They are never inliers, and they don't count as empty either.
+	// Partial counts detected samples shorter than MinHeight: part of a glass.
+	// Neither is ever an inlier, and neither counts as empty.
 	Oversized int
+	Partial   int
+	// Misshapen counts samples at the agreed position whose height or width
+	// is off from the others by more than MaxShapeDeviation.
+	Misshapen int
 	// Inliers indexes the observations within MaxDeviation (XY) of Center.
 	Inliers []int
 
@@ -88,14 +119,17 @@ type cupConsensus struct {
 	// InlierSpread is the largest XY distance of an inlier from Center.
 	InlierSpread float64
 
-	MaxDeviation float64
-	MaxWidth     float64
+	// Height and Width are the medians of the inliers (mm).
+	Height float64
+	Width  float64
+
+	Limits cupLimits
 }
 
 func (c cupConsensus) String() string {
-	return fmt.Sprintf("%v: center=(%0.1f, %0.1f, %0.1f) detected=%d/%d oversized=%d inliers=%d spread=%0.1fmm inlier_spread=%0.1fmm max_dev=%0.1fmm max_width=%0.1fmm",
-		c.Verdict, c.Center.X, c.Center.Y, c.Center.Z, c.Detected, c.Total, c.Oversized, len(c.Inliers),
-		c.Spread, c.InlierSpread, c.MaxDeviation, c.MaxWidth)
+	return fmt.Sprintf("%v: center=(%0.1f, %0.1f, %0.1f) size=%0.0fx%0.0fmm detected=%d/%d oversized=%d partial=%d misshapen=%d inliers=%d spread=%0.1fmm inlier_spread=%0.1fmm",
+		c.Verdict, c.Center.X, c.Center.Y, c.Center.Z, c.Width, c.Height, c.Detected, c.Total,
+		c.Oversized, c.Partial, c.Misshapen, len(c.Inliers), c.Spread, c.InlierSpread)
 }
 
 // judgeCupSamples decides whether a set of cup observations is good enough to
@@ -108,12 +142,16 @@ func (c cupConsensus) String() string {
 // pickupMinInlierFraction of all samples. In both cases, if half or more of the
 // samples are empty the cup is reported absent.
 //
-// A sample wider than maxWidth (when maxWidth > 0) is something that is not a
-// glass alone. It still counts as detected, so it never makes the cup look
-// absent (a hand reaching for a poured glass must not read as "taken away"),
-// but it is never used for the position.
-func judgeCupSamples(obs []cupObservation, maxDeviation, maxWidth float64, final bool) cupConsensus {
-	res := cupConsensus{Total: len(obs), MaxDeviation: maxDeviation, MaxWidth: maxWidth}
+// A sample wider than MaxWidth (something besides the glass) or shorter than
+// MinHeight (part of the glass) still counts as detected, so it never makes
+// the cup look absent (a hand reaching for a poured glass must not read as
+// "taken away"), but it is never used for the position. Samples at the agreed
+// position must also agree on height and width (MaxShapeDeviation): matching
+// positions alone let partial clouds through, and a partial cloud's center is
+// off.
+func judgeCupSamples(obs []cupObservation, lim cupLimits, final bool) cupConsensus {
+	res := cupConsensus{Total: len(obs), Limits: lim}
+	maxDeviation := lim.MaxDeviation
 
 	usable := make([]int, 0, len(obs))
 	for i, o := range obs {
@@ -121,11 +159,14 @@ func judgeCupSamples(obs []cupObservation, maxDeviation, maxWidth float64, final
 			continue
 		}
 		res.Detected++
-		if maxWidth > 0 && o.Width > maxWidth {
+		switch {
+		case lim.MaxWidth > 0 && o.Width > lim.MaxWidth:
 			res.Oversized++
-			continue
+		case lim.MinHeight > 0 && o.Height < lim.MinHeight:
+			res.Partial++
+		default:
+			usable = append(usable, i)
 		}
-		usable = append(usable, i)
 	}
 
 	if len(obs) == 0 || res.Detected*2 <= res.Total {
@@ -151,10 +192,16 @@ func judgeCupSamples(obs []cupObservation, maxDeviation, maxWidth float64, final
 		median = medianCenter(obs, inliers)
 		inliers = withinXY(obs, usable, median, maxDeviation)
 	}
+	if lim.MaxShapeDeviation > 0 && len(inliers) > 0 {
+		shaped := sameShape(obs, inliers, lim.MaxShapeDeviation)
+		res.Misshapen = len(inliers) - len(shaped)
+		inliers = shaped
+	}
 	res.Inliers = inliers
 	if len(inliers) > 0 {
 		res.Center = medianCenter(obs, inliers)
 		res.InlierSpread = maxXYDistance(obs, inliers, res.Center)
+		res.Height, res.Width = medianShape(obs, inliers)
 	}
 
 	allAgree := res.Detected == res.Total &&
@@ -173,6 +220,30 @@ func judgeCupSamples(obs []cupObservation, maxDeviation, maxWidth float64, final
 		res.Verdict = cupUnstable
 	}
 	return res
+}
+
+// sameShape keeps the samples whose height and width are each within maxDev
+// of the medians of idxs.
+func sameShape(obs []cupObservation, idxs []int, maxDev float64) []int {
+	h, w := medianShape(obs, idxs)
+	out := []int{}
+	for _, i := range idxs {
+		if math.Abs(obs[i].Height-h) <= maxDev && math.Abs(obs[i].Width-w) <= maxDev {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// medianShape returns the median height and width of the samples at idxs.
+func medianShape(obs []cupObservation, idxs []int) (height, width float64) {
+	hs := make([]float64, 0, len(idxs))
+	ws := make([]float64, 0, len(idxs))
+	for _, i := range idxs {
+		hs = append(hs, obs[i].Height)
+		ws = append(ws, obs[i].Width)
+	}
+	return median(hs), median(ws)
 }
 
 func xyDistance(a, b r3.Vector) float64 {

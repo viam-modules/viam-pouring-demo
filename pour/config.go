@@ -90,10 +90,21 @@ type Config struct {
 	// pickup point and still count as agreeing (default 10).
 	PickupMaxDeviationMM float64 `json:"pickup_max_deviation_mm"`
 	// PickupMaxWidthMM is the widest cup cloud (mean of X and Y extents, mm)
-	// still taken as a glass alone (default 1.5 x cup_width). Wider samples
+	// still taken as a glass alone (default 1.65 x cup_width). Wider samples
 	// (a hand, or depth still settling after the glass is set down) are not
 	// used for the pickup point.
 	PickupMaxWidthMM float64 `json:"pickup_max_width_mm"`
+	// PickupMinHeightMM is the shortest cup cloud still taken as the whole
+	// glass (default 0.75 x cup_height). Shorter samples are part of the glass
+	// and their center is off, so they are not used for the pickup point.
+	PickupMinHeightMM float64 `json:"pickup_min_height_mm"`
+	// PickupMaxShapeDeviationMM is how far (mm) an agreeing sample's height and
+	// width may each be from the agreeing samples' medians (default 20).
+	PickupMaxShapeDeviationMM float64 `json:"pickup_max_shape_deviation_mm"`
+	// PickupNoConfirm skips the confirming batch: by default, once the samples
+	// agree, one more batch must find the glass in the same place before the
+	// arm moves, so a glass that was just set down has settled.
+	PickupNoConfirm bool `json:"pickup_no_confirm"`
 	// PickupSampleIntervalMS is the pause between samples (default 100).
 	PickupSampleIntervalMS int `json:"pickup_sample_interval_ms"`
 
@@ -188,6 +199,29 @@ func (c *Config) pickupMaxWidthMM() float64 {
 		return c.PickupMaxWidthMM
 	}
 	return defaultPickupMaxWidthFactor * c.cupWidth()
+}
+
+func (c *Config) pickupMinHeightMM() float64 {
+	if c.PickupMinHeightMM > 0 {
+		return c.PickupMinHeightMM
+	}
+	return defaultPickupMinHeightFactor * c.CupHeight
+}
+
+func (c *Config) pickupMaxShapeDeviationMM() float64 {
+	if c.PickupMaxShapeDeviationMM > 0 {
+		return c.PickupMaxShapeDeviationMM
+	}
+	return defaultPickupMaxShapeDeviationMM
+}
+
+func (c *Config) pickupLimits() cupLimits {
+	return cupLimits{
+		MaxDeviation:      c.pickupMaxDeviationMM(),
+		MaxWidth:          c.pickupMaxWidthMM(),
+		MinHeight:         c.pickupMinHeightMM(),
+		MaxShapeDeviation: c.pickupMaxShapeDeviationMM(),
+	}
 }
 
 func (c *Config) pickupSampleInterval() time.Duration {

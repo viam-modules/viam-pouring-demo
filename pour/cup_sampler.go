@@ -30,32 +30,60 @@ type cupTarget struct {
 // when most samples see no cup and errCupUnstable when the samples still do not
 // agree.
 //
-// With showProgress, the first sample that sees something switches the status
-// to "sampling" and the status reports how many samples are done, for the
-// UI's progress view. If no pickup point comes out of it, the status goes back
-// to "looking". Only the pickup path shows progress; the loop's wait for the
-// glass to be taken away does not.
+// showProgress marks the pickup path. Then:
+//   - Unless pickup_no_confirm is set, once the samples agree one more batch
+//     must find the glass within pickup_max_deviation_mm of the same place,
+//     and its position is used. This catches a glass that was just set down
+//     and whose cloud is still settling (or a hand still at it).
+//   - The first sample that sees something switches the status to "sampling"
+//     and the status reports how many samples are done, for the UI's progress
+//     view. If no pickup point comes out of it, the status goes back to
+//     "looking".
+//
+// The loop's wait for the glass to be taken away does neither.
 func (vc *VinoCart) LocateCup(ctx context.Context, showProgress bool) (*cupTarget, error) {
 	n := vc.conf.pickupSamples()
-	maxDev := vc.conf.pickupMaxDeviationMM()
-	maxWidth := vc.conf.pickupMaxWidthMM()
+	lim := vc.conf.pickupLimits()
+	confirm := showProgress && !vc.conf.PickupNoConfirm
 
 	var progress *sampleProgress
 	if showProgress {
-		progress = &sampleProgress{vc: vc, total: n}
+		phases := 1
+		if confirm {
+			phases = 2
+		}
+		progress = &sampleProgress{vc: vc, perPhase: n, phases: phases}
 	}
-	t, err := vc.locateCup(ctx, n, maxDev, maxWidth, progress)
+
+	t, err := vc.locateCup(ctx, n, lim, progress)
+	if err == nil && confirm {
+		progress.nextPhase()
+		var again *cupTarget
+		again, err = vc.locateCup(ctx, n, lim, progress)
+		if err == nil {
+			moved := xyDistance(t.Center, again.Center)
+			if moved > lim.MaxDeviation {
+				err = fmt.Errorf("%w: glass moved %0.1fmm between checks", errCupUnstable, moved)
+			} else {
+				vc.logger.Infof("LocateCup confirmed: %0.1fmm between checks", moved)
+				t = again
+			}
+		}
+	}
 	progress.finish(err == nil)
-	return t, err
+	if err != nil {
+		return nil, err
+	}
+	return t, nil
 }
 
-func (vc *VinoCart) locateCup(ctx context.Context, n int, maxDev, maxWidth float64, progress *sampleProgress) (*cupTarget, error) {
+func (vc *VinoCart) locateCup(ctx context.Context, n int, lim cupLimits, progress *sampleProgress) (*cupTarget, error) {
 	start := time.Now()
 	objs, err := vc.sampleCups(ctx, n, progress)
 	if err != nil {
 		return nil, err
 	}
-	res := judgeCupSamples(cupObservations(objs), maxDev, maxWidth, false)
+	res := judgeCupSamples(cupObservations(objs), lim, false)
 	vc.logger.Infof("LocateCup batch 1 in %v: %v", time.Since(start), res)
 
 	if res.Verdict == cupNeedMore {
@@ -64,7 +92,7 @@ func (vc *VinoCart) locateCup(ctx context.Context, n int, maxDev, maxWidth float
 			return nil, err
 		}
 		objs = append(objs, more...)
-		res = judgeCupSamples(cupObservations(objs), maxDev, maxWidth, true)
+		res = judgeCupSamples(cupObservations(objs), lim, true)
 		vc.logger.Infof("LocateCup batch 2 in %v: %v", time.Since(start), res)
 	}
 
@@ -111,17 +139,28 @@ func (vc *VinoCart) sampleCups(ctx context.Context, n int, progress *sampleProgr
 }
 
 // sampleProgress reports pickup sampling to the status for the UI. A nil
-// *sampleProgress reports nothing.
+// *sampleProgress reports nothing. Progress runs in phases of one batch each
+// (finding the glass, then confirming it); within a phase it counts samples
+// taken, capped at one batch, so an extra batch holds the phase at full.
 type sampleProgress struct {
-	vc     *VinoCart
-	total  int // samples in one batch
-	taken  int
-	active bool // a sample has seen something; status is "sampling"
+	vc       *VinoCart
+	perPhase int // samples in one batch
+	phases   int
+	phase    int // current phase, from 0
+	taken    int // samples taken in this phase
+	active   bool
+}
+
+func (p *sampleProgress) nextPhase() {
+	if p == nil {
+		return
+	}
+	p.phase++
+	p.taken = 0
 }
 
 // sampled records one sample. Progress starts at the first sample that sees
-// something and counts every sample taken in this LocateCup, capped at one
-// batch: if a second batch is needed, the UI stays at 100%.
+// something.
 func (p *sampleProgress) sampled(detected bool) {
 	if p == nil {
 		return
@@ -130,11 +169,16 @@ func (p *sampleProgress) sampled(detected bool) {
 	if !p.active && !detected {
 		return
 	}
-	done := p.taken
-	if done > p.total {
-		done = p.total
+	inPhase := p.taken
+	if inPhase > p.perPhase {
+		inPhase = p.perPhase
 	}
-	p.vc.setSampleProgress(done, p.total)
+	total := p.perPhase * p.phases
+	done := p.phase*p.perPhase + inPhase
+	if done > total {
+		done = total
+	}
+	p.vc.setSampleProgress(done, total)
 	if !p.active {
 		p.active = true
 		p.vc.setStatus("sampling")
@@ -161,8 +205,9 @@ func cupObservations(objs []*viz.Object) []cupObservation {
 		obs[i] = cupObservation{
 			Detected: true,
 			Center:   md.Center(),
-			// Same width as AnalyzeObject: mean of the X and Y extents.
-			Width: ((md.MaxX - md.MinX) + (md.MaxY - md.MinY)) / 2,
+			// Same width and height as AnalyzeObject.
+			Width:  ((md.MaxX - md.MinX) + (md.MaxY - md.MinY)) / 2,
+			Height: md.MaxZ - md.MinZ,
 		}
 	}
 	return obs

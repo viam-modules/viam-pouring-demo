@@ -1628,7 +1628,10 @@ func (vc *VinoCart) FindCups(ctx context.Context) ([]*viz.Object, error) {
 	// Log dimensions against cart cup height/width (same AnalyzeObject as UI).
 	analysis := AnalyzeObject(obj, vc.conf.CupHeight, vc.conf.cupWidth(), 25)
 	if vc.logger != nil {
-		vc.logger.Infof("FindCups height: %0.2f delta: %0.2f (%v) width: %0.2f delta: %0.2f (%v) valid=%v",
+		md := obj.MetaData()
+		c := md.Center()
+		vc.logger.Infof("FindCups center: (%0.1f, %0.1f, %0.1f) height: %0.2f delta: %0.2f (%v) width: %0.2f delta: %0.2f (%v) valid=%v",
+			c.X, c.Y, c.Z,
 			analysis.Height, analysis.HeightDelta, analysis.HeightPass,
 			analysis.Width, analysis.WidthDelta, analysis.WidthPass, analysis.Valid)
 	}
