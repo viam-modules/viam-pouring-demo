@@ -436,13 +436,13 @@ func (vc *VinoCart) tilePoses(obs fridge.TileObservation, spots []fridge.Spot, b
 		}
 	}
 	return map[string]interface{}{
-		"tag_id":    obs.TagID,
-		"tag":       pt(obs.Pos),
-		"samples":   obs.Samples,
-		"spread_mm": obs.SpreadMm,
-		"tilt_deg":  obs.TiltDeg,
+		"tag_id":      obs.TagID,
+		"tag":         pt(obs.Pos),
+		"samples":     obs.Samples,
+		"spread_mm":   obs.SpreadMm,
+		"tilt_deg":    obs.TiltDeg,
 		"heading_deg": obs.HeadingDeg(),
-		"holes":     holes,
+		"holes":       holes,
 	}
 }
 
