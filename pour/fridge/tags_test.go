@@ -405,3 +405,18 @@ func TestPlaceDropAt(t *testing.T) {
 		t.Fatal("expected validation error")
 	}
 }
+
+func TestTravelSpeed(t *testing.T) {
+	c := testConfig()
+	if c.TravelSpeed() != 100 {
+		t.Fatal(c.TravelSpeed())
+	}
+	c.TravelSpeedSetting = 70
+	if c.TravelSpeed() != 70 {
+		t.Fatal(c.TravelSpeed())
+	}
+	c.TravelSpeedSetting = 250
+	if c.Validate(300) == nil {
+		t.Fatal("expected error")
+	}
+}

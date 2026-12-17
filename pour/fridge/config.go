@@ -30,6 +30,7 @@ const (
 	defaultPlaceDropMm       = 3
 	defaultPickRetryMm       = 10
 	defaultSlowPlaceMm       = 40
+	defaultTravelSpeed       = 100
 	defaultBottleWidthMm     = 80
 	defaultTagSamples        = 5
 	defaultMaxTagTiltDeg     = 20
@@ -141,6 +142,12 @@ type Config struct {
 	// for a floor that sits lower than the model (the pads slip a little on
 	// the glass rather than drop the bottle). Unset: PlaceDropMm.
 	HolePlaceDropMm *float64 `json:"hole_place_drop_mm,omitempty"`
+
+	// TravelSpeedSetting is the xArm speed and acceleration for planned moves with
+	// an empty gripper that don't go near a bottle: to the tag observe
+	// pose, to just above a bottle, to park. Moves holding a bottle stay at
+	// 50, and straight moves at a bottle at 25. Default 100.
+	TravelSpeedSetting float64 `json:"travel_speed,omitempty"`
 
 	// SlowPlaceMm is the last part of a place descent done at low speed, so
 	// the bottle is set down gently. Default 40; negative turns it off.
@@ -403,7 +410,10 @@ func (c *Config) Validate(defaultBottleHeight float64) error {
 	if c.FloorTiltDeg < 0 || c.FloorTiltDeg > 30 {
 		return fmt.Errorf("fridge: floor_tilt_deg must be 0-30")
 	}
-	for _, v := range []float64{c.NeckGripFromTopMm, c.ApproachClearanceMm, c.PlaceDropMm, c.BottleWidthMm,
+	if c.TravelSpeedSetting > 200 {
+		return fmt.Errorf("fridge: travel_speed must be at most 200")
+	}
+	for _, v := range []float64{c.NeckGripFromTopMm, c.ApproachClearanceMm, c.PlaceDropMm, c.BottleWidthMm, c.TravelSpeedSetting,
 		c.CarryClearanceMm, c.WallTopAboveFloorMm, c.MaxTagTiltDeg, c.MaxTagSpreadMm, c.TagCacheSec} {
 		if v < 0 {
 			return fmt.Errorf("fridge: distances, angles and times must not be negative")
@@ -459,6 +469,11 @@ func (c *Config) PlaceDropAt(s Spot) float64 {
 		return *c.HolePlaceDropMm
 	}
 	return c.PlaceDrop()
+}
+
+// TravelSpeed is the xArm speed for empty planned moves away from bottles.
+func (c *Config) TravelSpeed() float64 {
+	return orDefault(c.TravelSpeedSetting, defaultTravelSpeed)
 }
 
 // SlowPlace is the length of the slow end of a place descent, in mm; 0 off.

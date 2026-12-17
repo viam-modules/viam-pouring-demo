@@ -107,10 +107,25 @@ func (fr *fridgeRobot) allows(spot fridge.Spot, withFrames ...string) []motionpl
 	return []motionplan.CollisionSpecification{{Allows: a}}
 }
 
+// free is a planned move at the speed for moves with a bottle in the
+// gripper (50).
 func (fr *fridgeRobot) free(ctx context.Context, dst *referenceframe.PoseInFrame, ws *referenceframe.WorldState, tag string,
 	allow ...motionplan.CollisionSpecification,
 ) error {
-	SetXarmSpeedLog(ctx, fr.vc.c.FridgeArm, 50, 50, fr.vc.logger)
+	return fr.freeAt(ctx, 50, dst, ws, tag, allow...)
+}
+
+// travel is a planned move with an empty gripper that doesn't go near a
+// bottle (to look at a tag, to just above a bottle, to park), at
+// travel_speed.
+func (fr *fridgeRobot) travel(ctx context.Context, dst *referenceframe.PoseInFrame, ws *referenceframe.WorldState, tag string) error {
+	return fr.freeAt(ctx, fr.cfg.TravelSpeed(), dst, ws, tag)
+}
+
+func (fr *fridgeRobot) freeAt(ctx context.Context, speed float64, dst *referenceframe.PoseInFrame, ws *referenceframe.WorldState, tag string,
+	allow ...motionplan.CollisionSpecification,
+) error {
+	SetXarmSpeedLog(ctx, fr.vc.c.FridgeArm, speed, speed, fr.vc.logger)
 	req := motion.MoveReq{
 		ComponentName: fr.gripperName(),
 		Destination:   dst,
@@ -165,7 +180,7 @@ func (fr *fridgeRobot) Pick(ctx context.Context, from fridge.Spot, bev fridge.Be
 	// Approach to just above the cap; for a far fridge hole the full carry
 	// height straight above it can be out of reach.
 	approach := alongAxis(fr.cfg.LiftPoint(from, bev), from.UpAxis(), from.GripThetaDeg)
-	if err := fr.free(ctx, approach, ws, "fridge-pick-approach-"+from.Name); err != nil {
+	if err := fr.travel(ctx, approach, ws, "fridge-pick-approach-"+from.Name); err != nil {
 		return err
 	}
 
@@ -403,11 +418,11 @@ func (fr *fridgeRobot) IsHolding(ctx context.Context) (bool, error) {
 // observe pose and reads the tag's pose from the pose tracker several
 // times, each transformed into the world frame.
 func (fr *fridgeRobot) ObserveTag(ctx context.Context, tile fridge.TileConfig) ([]fridge.TagSample, error) {
-	if err := fr.free(ctx, poseFromConfig(tile.ObservePose), nil, fmt.Sprintf("fridge-observe-tag%d", tile.TagID)); err != nil {
+	if err := fr.travel(ctx, poseFromConfig(tile.ObservePose), nil, fmt.Sprintf("fridge-observe-tag%d", tile.TagID)); err != nil {
 		return nil, err
 	}
 	// Let the arm settle and the camera deliver a frame taken at rest.
-	if !sleepCtx(ctx, 500*time.Millisecond) {
+	if !sleepCtx(ctx, 250*time.Millisecond) {
 		return nil, ctx.Err()
 	}
 	id := strconv.Itoa(tile.TagID)
@@ -456,7 +471,7 @@ func poseFromConfig(p fridge.PoseConfig) *referenceframe.PoseInFrame {
 // Finish moves the arm to park_pose, if configured, with motion planning.
 func (fr *fridgeRobot) Finish(ctx context.Context) error {
 	if fr.cfg.ParkPose != nil {
-		if err := fr.free(ctx, poseFromConfig(*fr.cfg.ParkPose), nil, "fridge-park"); err != nil {
+		if err := fr.travel(ctx, poseFromConfig(*fr.cfg.ParkPose), nil, "fridge-park"); err != nil {
 			return err
 		}
 	}
