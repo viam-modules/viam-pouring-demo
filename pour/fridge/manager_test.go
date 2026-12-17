@@ -417,7 +417,7 @@ func TestPickNothingInFridgeFaults(t *testing.T) {
 	}
 }
 
-func TestPickNothingAtStageMarksEmpty(t *testing.T) {
+func TestPickNothingAtStageFaults(t *testing.T) {
 	m, _ := newTestManager(t, testConfig(), filepath.Join(t.TempDir(), "s.json"))
 	r := &fakeRobot{pickErr: fmt.Errorf("wrapped: %w", ErrNothingGrabbed)}
 	if err := m.Select("white"); err != nil { // unstages "red" first
@@ -427,7 +427,7 @@ func TestPickNothingAtStageMarksEmpty(t *testing.T) {
 		t.Fatal("expected error")
 	}
 	s := m.Snapshot()
-	if s.Locations[Stage] != "" || s.Transit != nil || s.Fault != "" {
+	if s.Locations[Stage] != "red" || s.Transit != nil || s.Fault == "" {
 		t.Fatalf("%+v", s)
 	}
 }

@@ -476,17 +476,10 @@ func (m *Manager) move(ctx context.Context, r Robot, from, to string) error {
 		case holding:
 			// Got it but the lift failed; carry on as if it was lifted.
 			m.logger.Warnf("fridge: pick reported %v but gripper is holding; continuing", err)
-		case errors.Is(err, ErrNothingGrabbed) && from == Stage:
-			// The stage is open to people; the bottle may have been taken.
-			_ = m.commit(func(s *State) error {
-				s.Transit = nil
-				s.Locations[from] = ""
-				return nil
-			})
-			return fmt.Errorf("no bottle at %q (expected %q); marked it empty", from, id)
 		case errors.Is(err, ErrNothingGrabbed):
-			// Missed even after the retries. The bottle is most likely still in
-			// its hole, just off center: keep it there and stop for a person.
+			// Missed even after the retries. The bottle is most likely still
+			// there, just off center (or, at the stage, taken by someone):
+			// keep the state as it is and stop for a person.
 			_ = m.commit(func(s *State) error { s.Transit = nil; return nil })
 			return m.fault(fmt.Sprintf("could not grab %q at %q (%v); check the bottle, then fridge-clear-fault", id, from, err))
 		default:

@@ -164,13 +164,10 @@ func (fr *fridgeRobot) Pick(ctx context.Context, from fridge.Spot, bev fridge.Be
 		return err
 	}
 
-	// A bottle can sit off center in its hole, so a miss in the fridge is
-	// retried a little to either side, sliding sideways at grip height with
-	// the gripper open. We placed the stage bottle: no retries.
-	tries := []fridge.Point{{}}
-	if from.Name != fridge.Stage {
-		tries = append(tries, fr.cfg.PickRetryOffsets()...)
-	}
+	// A bottle can sit off center (in its hole, or where it was set down at
+	// the stage), so a miss is retried a little to either side, sliding
+	// sideways at grip height with the gripper open.
+	tries := append([]fridge.Point{{}}, fr.cfg.PickRetryOffsets()...)
 	atGrip := false
 	var spot fridge.Spot
 	for i, off := range tries {
