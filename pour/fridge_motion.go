@@ -2,6 +2,7 @@ package pour
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -186,7 +187,15 @@ func (fr *fridgeRobot) Pick(ctx context.Context, from fridge.Spot, bev fridge.Be
 			name = "fridge-pick-shift-" + suffix
 		}
 		if err := fr.straight(ctx, spot, grip, name); err != nil {
-			return err
+			if atGrip {
+				return err
+			}
+			// As in Release: no straight path from this arm configuration;
+			// plan to the grip pose upright instead. The gripper is empty.
+			fr.vc.logger.Warnf("fridge: straight descent to %s failed (%v); planning an upright move instead", spot.Name, err)
+			if err2 := fr.freeUpright(ctx, grip, ws, spot, name+"-planned"); err2 != nil {
+				return errors.Join(err, err2)
+			}
 		}
 		atGrip = true
 		got, err := fr.grabbed(ctx)
@@ -229,6 +238,26 @@ func (fr *fridgeRobot) Pick(ctx context.Context, from fridge.Spot, bev fridge.Be
 	return fmt.Errorf("at %s after %d tries: %w", from.Name, len(tries), fridge.ErrNothingGrabbed)
 }
 
+// freeUpright is a planned move keeping the gripper's orientation within
+// 10 degrees, with the spot's allowed overlaps.
+func (fr *fridgeRobot) freeUpright(ctx context.Context, dst *referenceframe.PoseInFrame, ws *referenceframe.WorldState, spot fridge.Spot, tag string) error {
+	SetXarmSpeedLog(ctx, fr.vc.c.FridgeArm, 25, 25, fr.vc.logger)
+	_, err := fr.vc.c.Motion.Move(ctx, motion.MoveReq{
+		ComponentName: fr.gripperName(),
+		Destination:   dst,
+		WorldState:    ws,
+		Constraints: &motionplan.Constraints{
+			OrientationConstraint:  []motionplan.OrientationConstraint{{OrientationToleranceDegs: 10}},
+			CollisionSpecification: fr.allows(spot),
+		},
+		Extra: planTagExtra(tag),
+	})
+	if err != nil {
+		return fmt.Errorf("%s: %w", tag, err)
+	}
+	return nil
+}
+
 // grabbed closes the gripper and confirms with IsHoldingSomething.
 func (fr *fridgeRobot) grabbed(ctx context.Context) (bool, error) {
 	got, err := fr.vc.c.FridgeGripper.Grab(ctx, nil)
@@ -255,6 +284,12 @@ func (fr *fridgeRobot) Carry(ctx context.Context, to fridge.Spot, bev fridge.Bev
 // bottles are obstacles and the carried bottle is attached to the gripper.
 // near is the spot being left or reached, for the stage's allowed overlaps.
 func (fr *fridgeRobot) freeHolding(ctx context.Context, dst *referenceframe.PoseInFrame, near fridge.Spot, bev fridge.Beverage, others []fridge.Occupied, tag string) error {
+	return fr.freeHoldingOriented(ctx, dst, near, bev, others, tag, 0)
+}
+
+// freeHoldingOriented is freeHolding; with orientTolDeg > 0 the gripper
+// keeps its orientation within that many degrees the whole way.
+func (fr *fridgeRobot) freeHoldingOriented(ctx context.Context, dst *referenceframe.PoseInFrame, near fridge.Spot, bev fridge.Beverage, others []fridge.Occupied, tag string, orientTolDeg float64) error {
 	obstacles, err := fr.bottleObstacles(others)
 	if err != nil {
 		return err
@@ -273,7 +308,24 @@ func (fr *fridgeRobot) freeHolding(ctx context.Context, dst *referenceframe.Pose
 	if err != nil {
 		return err
 	}
-	return fr.free(ctx, dst, ws, tag, allow...)
+	if orientTolDeg <= 0 {
+		return fr.free(ctx, dst, ws, tag, allow...)
+	}
+	SetXarmSpeedLog(ctx, fr.vc.c.FridgeArm, 25, 25, fr.vc.logger)
+	_, err = fr.vc.c.Motion.Move(ctx, motion.MoveReq{
+		ComponentName: fr.gripperName(),
+		Destination:   dst,
+		WorldState:    ws,
+		Constraints: &motionplan.Constraints{
+			OrientationConstraint:  []motionplan.OrientationConstraint{{OrientationToleranceDegs: orientTolDeg}},
+			CollisionSpecification: allow,
+		},
+		Extra: planTagExtra(tag),
+	})
+	if err != nil {
+		return fmt.Errorf("%s: %w", tag, err)
+	}
+	return nil
 }
 
 func (fr *fridgeRobot) Release(ctx context.Context, to fridge.Spot, bev fridge.Beverage, others []fridge.Occupied) error {
@@ -287,8 +339,15 @@ func (fr *fridgeRobot) Release(ctx context.Context, to fridge.Spot, bev fridge.B
 	}
 	// Down the bottle's axis to just above resting height.
 	g := fr.cfg.GripPoint(to, bev).Add(to.UpAxis().Scale(fr.cfg.PlaceDrop()))
-	if err := fr.straight(ctx, to, alongAxis(g, to.UpAxis(), to.GripThetaDeg), "fridge-place-descend-"+to.Name); err != nil {
-		return err
+	place := alongAxis(g, to.UpAxis(), to.GripThetaDeg)
+	if err := fr.straight(ctx, to, place, "fridge-place-descend-"+to.Name); err != nil {
+		// The carry can end in an arm configuration (elbow near its limit)
+		// from which no straight descent exists. Plan to the same pose
+		// instead, keeping the bottle upright, which lets the arm re-fold.
+		fr.vc.logger.Warnf("fridge: straight descent to %s failed (%v); planning an upright move instead", to.Name, err)
+		if err2 := fr.freeHoldingOriented(ctx, place, to, bev, others, "fridge-place-descend-planned-"+to.Name, 10); err2 != nil {
+			return errors.Join(err, err2)
+		}
 	}
 	if err := fr.vc.c.FridgeGripper.Open(ctx, nil); err != nil {
 		return err
