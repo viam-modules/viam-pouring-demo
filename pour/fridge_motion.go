@@ -32,11 +32,13 @@ func (fr *fridgeRobot) gripperName() string {
 	return fr.vc.c.FridgeGripper.Name().ShortName()
 }
 
-// topDown is the gripper pointing straight down at p.
-func topDown(p fridge.Point, thetaDeg float64) *referenceframe.PoseInFrame {
+// alongAxis is the gripper at p pointing down a bottle whose up direction
+// is axis (straight down for an upright bottle, tilted with the fridge
+// floor in a hole).
+func alongAxis(p, axis fridge.Point, thetaDeg float64) *referenceframe.PoseInFrame {
 	return referenceframe.NewPoseInFrame("world", spatialmath.NewPose(
 		r3.Vector{X: p.X, Y: p.Y, Z: p.Z},
-		&spatialmath.OrientationVectorDegrees{OZ: -1, Theta: thetaDeg},
+		&spatialmath.OrientationVectorDegrees{OX: -axis.X, OY: -axis.Y, OZ: -axis.Z, Theta: thetaDeg},
 	))
 }
 
@@ -46,8 +48,11 @@ func (fr *fridgeRobot) bottleObstacles(others []fridge.Occupied) ([]*referencefr
 	geoms := []spatialmath.Geometry{}
 	for _, o := range others {
 		h := o.Beverage.BottleHeightMm
+		ax := o.Spot.UpAxis()
+		c := o.Spot.Base.Add(ax.Scale(h / 2))
 		g, err := spatialmath.NewBox(
-			spatialmath.NewPoseFromPoint(r3.Vector{X: o.Spot.Base.X, Y: o.Spot.Base.Y, Z: o.Spot.Base.Z + h/2}),
+			spatialmath.NewPose(r3.Vector{X: c.X, Y: c.Y, Z: c.Z},
+				&spatialmath.OrientationVectorDegrees{OX: ax.X, OY: ax.Y, OZ: ax.Z}),
 			r3.Vector{X: w, Y: w, Z: h},
 			"fridge-bottle-"+o.Spot.Name,
 		)
@@ -130,8 +135,8 @@ func (fr *fridgeRobot) straight(ctx context.Context, spot fridge.Spot, dst *refe
 }
 
 func (fr *fridgeRobot) Pick(ctx context.Context, from fridge.Spot, bev fridge.Beverage, others []fridge.Occupied) error {
-	hover := topDown(fr.cfg.HoverPoint(from, bev), from.GripThetaDeg)
-	grip := topDown(fr.cfg.GripPoint(from, bev), from.GripThetaDeg)
+	hover := alongAxis(fr.cfg.HoverPoint(from, bev), from.UpAxis(), from.GripThetaDeg)
+	grip := alongAxis(fr.cfg.GripPoint(from, bev), from.UpAxis(), from.GripThetaDeg)
 
 	if err := fr.vc.c.FridgeGripper.Open(ctx, nil); err != nil {
 		return err
@@ -179,13 +184,13 @@ func (fr *fridgeRobot) Carry(ctx context.Context, to fridge.Spot, bev fridge.Bev
 	if err != nil {
 		return err
 	}
-	return fr.free(ctx, topDown(fr.cfg.HoverPoint(to, bev), to.GripThetaDeg), ws, "fridge-carry-"+to.Name)
+	return fr.free(ctx, alongAxis(fr.cfg.HoverPoint(to, bev), to.UpAxis(), to.GripThetaDeg), ws, "fridge-carry-"+to.Name)
 }
 
 func (fr *fridgeRobot) Release(ctx context.Context, to fridge.Spot, bev fridge.Beverage) error {
-	g := fr.cfg.GripPoint(to, bev)
-	g.Z += fr.cfg.PlaceDrop()
-	if err := fr.straight(ctx, to, topDown(g, to.GripThetaDeg), "fridge-place-descend-"+to.Name); err != nil {
+	// Down the bottle's axis to just above resting height.
+	g := fr.cfg.GripPoint(to, bev).Add(to.UpAxis().Scale(fr.cfg.PlaceDrop()))
+	if err := fr.straight(ctx, to, alongAxis(g, to.UpAxis(), to.GripThetaDeg), "fridge-place-descend-"+to.Name); err != nil {
 		return err
 	}
 	if err := fr.vc.c.FridgeGripper.Open(ctx, nil); err != nil {
@@ -194,7 +199,7 @@ func (fr *fridgeRobot) Release(ctx context.Context, to fridge.Spot, bev fridge.B
 	if !sleepCtx(ctx, 300*time.Millisecond) {
 		return ctx.Err()
 	}
-	return fr.straight(ctx, to, topDown(fr.cfg.HoverPoint(to, bev), to.GripThetaDeg), "fridge-place-retreat-"+to.Name)
+	return fr.straight(ctx, to, alongAxis(fr.cfg.HoverPoint(to, bev), to.UpAxis(), to.GripThetaDeg), "fridge-place-retreat-"+to.Name)
 }
 
 func (fr *fridgeRobot) IsHolding(ctx context.Context) (bool, error) {

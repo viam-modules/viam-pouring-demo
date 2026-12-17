@@ -62,6 +62,15 @@ type Config struct {
 	// the tags are) above the fridge floor the bottles stand on.
 	CoverTopAboveFloorMm float64 `json:"cover_top_above_floor_mm"`
 
+	// FloorTiltDeg is how far the fridge floor is tilted from level. Bottles
+	// stand perpendicular to it, so they lean by this much and are picked
+	// and placed along their own axis, with the gripper tilted to match.
+	// Measured, not taken from the tag: a tag's tilt reading is too noisy.
+	FloorTiltDeg float64 `json:"floor_tilt_deg,omitempty"`
+	// FloorTiltAzimuthDeg is the direction the bottles lean (downhill), in
+	// degrees from world +X toward +Y. 0 means the floor is lowest toward +X.
+	FloorTiltAzimuthDeg float64 `json:"floor_tilt_azimuth_deg,omitempty"`
+
 	// WallTopAboveFloorMm is the height of the fridge walls above its
 	// floor. Bottles are lifted until their base clears the higher of the
 	// cover and the walls before they are carried.
@@ -164,6 +173,9 @@ type TileConfig struct {
 	ObservePose PoseConfig `json:"observe_pose"`
 	// DisabledHoles are 1-based hole numbers never used.
 	DisabledHoles []int `json:"disabled_holes,omitempty"`
+	// CorrectionMm is added to every hole of this tile (world frame, mm),
+	// for the camera calibration error measured at the observe pose.
+	CorrectionMm Point `json:"correction_mm,omitempty"`
 }
 
 // PoseConfig is a world-frame pose: position in mm and an orientation
@@ -203,8 +215,31 @@ type XY struct {
 	Y float64 `json:"y"`
 }
 
-// Point is a world-frame position in mm.
-type Point struct{ X, Y, Z float64 }
+// Point is a world-frame position or vector in mm.
+type Point struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+	Z float64 `json:"z"`
+}
+
+func (p Point) add(q Point) Point     { return Point{p.X + q.X, p.Y + q.Y, p.Z + q.Z} }
+func (p Point) scale(k float64) Point { return Point{p.X * k, p.Y * k, p.Z * k} }
+func (p Point) dot(q Point) float64   { return p.X*q.X + p.Y*q.Y + p.Z*q.Z }
+func (p Point) sub(q Point) Point     { return Point{p.X - q.X, p.Y - q.Y, p.Z - q.Z} }
+func (p Point) norm() float64         { return math.Sqrt(p.dot(p)) }
+func (p Point) unit() Point           { return p.scale(1 / p.norm()) }
+func vec(v [3]float64) Point          { return Point{v[0], v[1], v[2]} }
+
+// Up is straight up.
+var Up = Point{0, 0, 1}
+
+// BottleAxis is the up direction of a bottle standing in the fridge: the
+// floor's normal, tilted FloorTiltDeg toward FloorTiltAzimuthDeg.
+func (c *Config) BottleAxis() Point {
+	t := c.FloorTiltDeg * math.Pi / 180
+	a := c.FloorTiltAzimuthDeg * math.Pi / 180
+	return Point{math.Sin(t) * math.Cos(a), math.Sin(t) * math.Sin(a), math.Cos(t)}
+}
 
 // HoleName is the name of hole (1-based) of the tile with tag tagID.
 func HoleName(tagID, hole int) string {
@@ -329,6 +364,9 @@ func (c *Config) Validate(defaultBottleHeight float64) error {
 	if c.Stage.Beverage != "" && !ids[c.Stage.Beverage] {
 		return fmt.Errorf("fridge: stage has unknown beverage %q", c.Stage.Beverage)
 	}
+	if c.FloorTiltDeg < 0 || c.FloorTiltDeg > 30 {
+		return fmt.Errorf("fridge: floor_tilt_deg must be 0-30")
+	}
 	for _, v := range []float64{c.NeckGripFromTopMm, c.ApproachClearanceMm, c.PlaceDropMm, c.BottleWidthMm,
 		c.CarryClearanceMm, c.WallTopAboveFloorMm, c.MaxTagTiltDeg, c.MaxTagSpreadMm, c.TagCacheSec} {
 		if v < 0 {
@@ -397,35 +435,60 @@ type Spot struct {
 	// ClearZ is the world Z a bottle's base must rise above to leave this
 	// spot: the cover or fridge walls for a hole, the surface for the stage.
 	ClearZ float64
+	// Axis is the up direction of a bottle standing here (unit vector):
+	// straight up at the stage, tilted with the floor in the fridge. The
+	// gripper points down it and moves along it to pick and place.
+	Axis Point
 }
+
+// UpAxis is s.Axis as a unit vector, defaulting to straight up.
+func (s Spot) UpAxis() Point {
+	if s.Axis.norm() == 0 {
+		return Up
+	}
+	return s.Axis.unit()
+}
+
+func (s Spot) axis() Point { return s.UpAxis() }
+
+// Add returns p + q.
+func (p Point) Add(q Point) Point { return p.add(q) }
+
+// Scale returns p * k.
+func (p Point) Scale(k float64) Point { return p.scale(k) }
 
 // StageSpot is the stage location.
 func (c *Config) StageSpot() Spot {
-	s := Spot{Name: Stage, Base: Point{c.Stage.X, c.Stage.Y, c.Stage.Z}, GripThetaDeg: c.GripThetaDeg, ClearZ: c.Stage.Z}
+	s := Spot{Name: Stage, Base: Point{c.Stage.X, c.Stage.Y, c.Stage.Z}, GripThetaDeg: c.GripThetaDeg, ClearZ: c.Stage.Z, Axis: Up}
 	if c.Stage.GripThetaDeg != nil {
 		s.GripThetaDeg = *c.Stage.GripThetaDeg
 	}
 	return s
 }
 
-// GripPoint is where the fingers close on bev standing at s.
+// GripPoint is where the fingers close on bev standing at s: up the
+// bottle's axis from its base, NeckGripFromTop below the top.
 func (c *Config) GripPoint(s Spot, bev Beverage) Point {
-	return Point{s.Base.X, s.Base.Y, s.Base.Z + bev.BottleHeightMm - c.NeckGripFromTop()}
+	return s.Base.add(s.axis().scale(bev.BottleHeightMm - c.NeckGripFromTop()))
 }
 
-// HoverPoint is above the grip point: the approach height, raised if needed
-// so the bottle's base clears the spot (cover, walls) by CarryClearanceMm.
+// HoverPoint is further up the bottle's axis from the grip point: the
+// approach distance, or more if needed so a gripped bottle's base clears
+// the spot (cover, walls) by CarryClearanceMm. Picks and places move
+// straight between the two along the axis.
 func (c *Config) HoverPoint(s Spot, bev Beverage) Point {
 	g := c.GripPoint(s, bev)
-	z := g.Z + c.ApproachClearance()
+	ax := s.axis()
+	d := c.ApproachClearance()
 	minBase := s.ClearZ + orDefault(c.CarryClearanceMm, defaultCarryClearanceMm)
 	if c.MinCarryBaseZ != 0 {
 		minBase = c.MinCarryBaseZ
 	}
-	if minZ := minBase + bev.BottleHeightMm - c.NeckGripFromTop(); z < minZ {
-		z = minZ
+	// lifting by d along the axis raises the base by d*ax.Z
+	if need := (minBase - s.Base.Z) / ax.Z; d < need {
+		d = need
 	}
-	return Point{g.X, g.Y, z}
+	return g.add(ax.scale(d))
 }
 
 // Beverage is a resolved drink option.
@@ -592,21 +655,25 @@ func (c *Config) HoleSpot(obs TileObservation, hole int) (Spot, error) {
 		return Spot{}, fmt.Errorf("tile %d has no hole %d", obs.TagID, hole)
 	}
 	o := offs[hole-1]
-	x, y := flatAxes(obs.R)
-	coverZ := obs.Pos.Z
-	floorZ := coverZ - c.CoverTopAboveFloorMm
-	clear := coverZ
+	fx, fy := flatAxes(obs.R)
+	ax := c.BottleAxis()
+	// The tile's axes: the tag's heading, tilted into the floor's plane.
+	inPlane := func(v Point) Point { return v.sub(ax.scale(v.dot(ax))).unit() }
+	x, y := inPlane(vec(fx)), inPlane(vec(fy))
+	// The hole center on the cover, then down the axis to the floor.
+	base := obs.Pos.add(x.scale(o.X)).add(y.scale(o.Y)).sub(ax.scale(c.CoverTopAboveFloorMm))
+	if t, ok := c.Tile(obs.TagID); ok {
+		base = base.add(t.CorrectionMm)
+	}
+	clear := obs.Pos.Z
 	if c.WallTopAboveFloorMm > 0 {
-		clear = math.Max(clear, floorZ+c.WallTopAboveFloorMm)
+		clear = math.Max(clear, obs.Pos.Z-c.CoverTopAboveFloorMm+c.WallTopAboveFloorMm)
 	}
 	return Spot{
-		Name: HoleName(obs.TagID, hole),
-		Base: Point{
-			X: obs.Pos.X + o.X*x[0] + o.Y*y[0],
-			Y: obs.Pos.Y + o.X*x[1] + o.Y*y[1],
-			Z: floorZ,
-		},
+		Name:         HoleName(obs.TagID, hole),
+		Base:         base,
 		GripThetaDeg: c.GripThetaDeg,
 		ClearZ:       clear,
+		Axis:         ax,
 	}, nil
 }

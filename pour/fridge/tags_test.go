@@ -224,3 +224,50 @@ func TestObservePersists(t *testing.T) {
 		t.Fatal(got, ok)
 	}
 }
+
+// TestTiltedFloorVino1 reproduces the grip that was checked by hand on
+// vino1 on 2026-12-17: tag 0 read from the arm, floor tilted 7.125 deg
+// (low toward +X), tile correction -15 mm X. The gripper closed on Martha's
+// (300 mm) in T0-4 at (-433.7, -102.5, 176.6) with this axis.
+func TestTiltedFloorVino1(t *testing.T) {
+	cfg := testConfig()
+	cfg.CoverTopAboveFloorMm = 134.0
+	cfg.FloorTiltDeg = 7.125
+	cfg.FloorTiltAzimuthDeg = 0
+	cfg.Tiles[0].CorrectionMm = Point{X: -15}
+
+	xa := Point{6.091, -98.677, 15.023}.unit()
+	ya := Point{-99.313, -4.484, 10.808}.unit()
+	za := Point{xa.Y*ya.Z - xa.Z*ya.Y, xa.Z*ya.X - xa.X*ya.Z, xa.X*ya.Y - xa.Y*ya.X}
+	obs := TileObservation{TagID: 0, Pos: Point{-372.400, -41.303, 38.753}, R: [3][3]float64{
+		{xa.X, ya.X, za.X}, {xa.Y, ya.Y, za.Y}, {xa.Z, ya.Z, za.Z},
+	}}
+
+	sp, err := cfg.HoleSpot(obs, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := cfg.GripPoint(sp, Beverage{BottleHeightMm: 300})
+	if math.Abs(g.X-(-433.7)) > 0.5 || math.Abs(g.Y-(-102.5)) > 0.5 || math.Abs(g.Z-176.6) > 0.5 {
+		t.Fatalf("grip %+v", g)
+	}
+	ax := cfg.BottleAxis()
+	if !near(ax.X, math.Sin(7.125*math.Pi/180)) || !near(ax.Y, 0) {
+		t.Fatal(ax)
+	}
+	// Hover is straight up the bottle's axis from the grip point.
+	h := cfg.HoverPoint(sp, Beverage{BottleHeightMm: 300})
+	d := h.sub(g)
+	if c := d.dot(ax) / d.norm(); math.Abs(c-1) > 1e-9 || d.norm() < cfg.ApproachClearance()-1e-9 {
+		t.Fatalf("hover %+v not along the axis from %+v", h, g)
+	}
+	// Back holes sit higher on the slope than front holes.
+	front, _ := cfg.HoleSpot(obs, 2)
+	if sp.Base.Z-front.Base.Z < 15 {
+		t.Fatalf("T0-4 base %.1f vs T0-2 %.1f", sp.Base.Z, front.Base.Z)
+	}
+	// The stage stays upright.
+	if st := cfg.StageSpot(); st.Axis != Up {
+		t.Fatal(st)
+	}
+}

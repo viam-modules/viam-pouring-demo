@@ -49,7 +49,7 @@ Hole positions are never configured. Before a fridge move that involves a tile, 
 
 1. The arm moves (planned) to the tile's `observe_pose`, where the arm camera sees the tag.
 2. The tag pose tracker reads the tag `tag_samples` times (default 5). Each reading is transformed into the world frame. A reading counts only if the tag lies roughly flat (normal within `max_tag_tilt_deg` of straight down; only its heading is used), the tag is seen in at least half the readings, and the readings agree within `max_tag_spread_mm`.
-3. Each hole is the tag pose plus the hole's fixed offset in the tag's frame (`fridge.Config.HoleSpot`). The bottle's base is `cover_top_above_floor_mm` below the tag, measured in world Z.
+3. Each hole is the tag's position plus the hole's fixed offset, using the tag's heading and the configured floor tilt (`fridge.Config.HoleSpot`). The bottle's base is `cover_top_above_floor_mm` below the tag along the bottle's axis, plus the tile's `correction_mm`. The grip point is up that axis from the base, `neck_grip_from_top_mm` below the bottle top.
 
 A tile is looked at once per fridge session, so a swap looks once (or reuses the last look for `tag_cache_sec`). If the tag can't be seen or fails a check, nothing moves and the error is reported.
 
@@ -113,11 +113,12 @@ While a move is unresolved, `reset` refuses to run, because it would set the bot
 | --- | --- |
 | `tag_tracker` | **Required.** A `viam:apriltag:pose_tracker` (tag25h9) on a camera on the fridge arm. |
 | `cover_top_above_floor_mm` | **Required.** Height of the cover's top surface above the fridge floor the bottles stand on. |
-| `tiles` | **Required.** `tag_id` (0–34), `observe_pose` (gripper pose in world: `x`, `y`, `z` in mm, optional `o_x`, `o_y`, `o_z`, `theta`; straight down by default), optional `disabled_holes` (hole numbers 1–4). |
+| `tiles` | **Required.** `tag_id` (0–34), `observe_pose` (gripper pose in world: `x`, `y`, `z` in mm, optional `o_x`, `o_y`, `o_z`, `theta`; straight down by default), optional `disabled_holes` (hole numbers 1–4), optional `correction_mm` (`x`, `y`, `z`, world frame) added to every hole of the tile. It cancels the camera-calibration error seen from that tile's observe pose. Measure it by jogging the open gripper over a bottle's cap. |
 | `beverages` | Drink options in menu order. `bottle_height_mm` defaults to the cart's `bottle_height`. It is used for grasping and for the pour's bottle-top frame. |
 | `layout` | Starting inventory by hole (`"T0-1": "pinot"`), used on first start and after `fridge-reset-state`. The state file wins after that. |
 | `stage` | Center of the staged bottle's base, in the world frame (mm). Must match where the bottle arm's saved positions grab it. |
 | `hole_offsets_mm` | Hole centers from the tag in the tag frame. Defaults to the tile SVG's four holes. |
+| `floor_tilt_deg`, `floor_tilt_azimuth_deg` | The fridge floor's measured tilt, and the direction bottles lean (downhill) in degrees from world +X toward +Y. Bottles stand perpendicular to the floor, so they are gripped and placed along their own axis with the gripper tilted to match; the gripper turns upright for the stage. The tag's own tilt reading is too noisy (±1.5°) to use, so this is configured. vino1: 7.125°, azimuth 0 (low toward +X). |
 | `wall_top_above_floor_mm` | Fridge wall height. Bottles are lifted until their base clears the higher of the cover and the walls, plus `carry_clearance_mm` (default 20). |
 | `min_carry_base_z` | Overrides that lift height as an absolute world Z. |
 | `tag_samples`, `max_tag_tilt_deg`, `max_tag_spread_mm` | Tag reading checks. Defaults 5, 20°, 3 mm. Only the tag's position and heading place the holes (the cover is level), so tilt is only a sanity check. |

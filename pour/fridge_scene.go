@@ -155,6 +155,15 @@ func (fs *fridgeScene) emitLocked(c worldstatestore.TransformChange) {
 	}
 }
 
+// axisZ is the box axis Z component, straight up if the cart didn't send
+// an axis.
+func axisZ(m map[string]interface{}) float64 {
+	if _, ok := m["az"]; !ok {
+		return 1
+	}
+	return num(m, "az")
+}
+
 func num(m map[string]interface{}, k string) float64 {
 	v, _ := m[k].(float64)
 	return v
@@ -197,7 +206,7 @@ func sceneTransform(m map[string]interface{}) (*commonpb.Transform, error) {
 		ReferenceFrame: "fridge-" + id,
 		PoseInObserverFrame: &commonpb.PoseInFrame{
 			ReferenceFrame: "world",
-			Pose:           &commonpb.Pose{X: num(m, "x"), Y: num(m, "y"), Z: num(m, "z"), OZ: 1, Theta: num(m, "yaw")},
+			Pose:           &commonpb.Pose{X: num(m, "x"), Y: num(m, "y"), Z: num(m, "z"), OX: num(m, "ax"), OY: num(m, "ay"), OZ: axisZ(m), Theta: num(m, "yaw")},
 		},
 		PhysicalObject: &commonpb.Geometry{
 			Label: "fridge-" + id,

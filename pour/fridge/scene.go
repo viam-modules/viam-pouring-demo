@@ -18,11 +18,12 @@ type SceneObject struct {
 	Location string
 	Beverage string
 	Label    string
-	// Center and Dims describe a box in the world frame, turned YawDeg
-	// about world Z.
+	// Center and Dims describe a box in the world frame. Its Z axis points
+	// along Axis (straight up if zero) and it is turned YawDeg about that.
 	Center Point
 	Dims   Point
 	YawDeg float64
+	Axis   Point
 	// Plan is true for objects motion planning must avoid.
 	Plan bool
 }
@@ -62,8 +63,9 @@ func (m *Manager) Scene(exclude ...string) []SceneObject {
 			}
 			out = append(out, SceneObject{
 				ID: "hole-" + name, Kind: "hole", Location: name, Label: name + " (empty)",
-				Center: Point{spot.Base.X, spot.Base.Y, spot.Base.Z + 0.5},
+				Center: spot.Base.add(spot.axis().scale(0.5)),
 				Dims:   Point{w, w, 1},
+				Axis:   spot.axis(),
 			})
 			continue
 		}
@@ -76,8 +78,9 @@ func (m *Manager) Scene(exclude ...string) []SceneObject {
 		out = append(out, SceneObject{
 			ID: "bottle-" + name, Kind: "bottle", Location: name, Beverage: b.ID,
 			Label:  fmt.Sprintf("%s (%s)", label, name),
-			Center: Point{spot.Base.X, spot.Base.Y, spot.Base.Z + h/2},
+			Center: spot.Base.add(spot.axis().scale(h / 2)),
 			Dims:   Point{w, w, h},
+			Axis:   spot.axis(),
 			Plan:   true,
 		})
 	}

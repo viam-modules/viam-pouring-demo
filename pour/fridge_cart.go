@@ -311,6 +311,7 @@ func (vc *VinoCart) tilePoses(obs fridge.TileObservation, spots []fridge.Spot, b
 	holes := map[string]interface{}{}
 	for _, sp := range spots {
 		holes[sp.Name] = map[string]interface{}{
+			"bottle_axis": pt(sp.UpAxis()),
 			"bottle_base": pt(sp.Base),
 			"grip":        pt(vc.conf.Fridge.GripPoint(sp, bev)),
 			"hover":       pt(vc.conf.Fridge.HoverPoint(sp, bev)),
@@ -338,9 +339,10 @@ func (vc *VinoCart) fridgeSceneObstacles(exclude ...string) ([]*referenceframe.G
 		if !o.Plan {
 			continue
 		}
+		ax := sceneAxis(o)
 		g, err := spatialmath.NewBox(
 			spatialmath.NewPose(r3.Vector{X: o.Center.X, Y: o.Center.Y, Z: o.Center.Z},
-				&spatialmath.OrientationVectorDegrees{OZ: 1, Theta: o.YawDeg}),
+				&spatialmath.OrientationVectorDegrees{OX: ax.X, OY: ax.Y, OZ: ax.Z, Theta: o.YawDeg}),
 			r3.Vector{X: o.Dims.X, Y: o.Dims.Y, Z: o.Dims.Z},
 			"fridge-"+o.ID,
 		)
@@ -355,12 +357,24 @@ func (vc *VinoCart) fridgeSceneObstacles(exclude ...string) ([]*referenceframe.G
 	return []*referenceframe.GeometriesInFrame{referenceframe.NewGeometriesInFrame("world", geoms)}, nil
 }
 
+// sceneAxis is a scene object's box Z axis, straight up if unset.
+func sceneAxis(o fridge.SceneObject) fridge.Point {
+	if o.Axis == (fridge.Point{}) {
+		return fridge.Up
+	}
+	return o.Axis
+}
+
 // sceneToMaps is the fridge-scene DoCommand answer, read by the fridge-scene
 // world state store.
 func sceneToMaps(objs []fridge.SceneObject) []interface{} {
 	out := []interface{}{}
 	for _, o := range objs {
+		ax := sceneAxis(o)
 		out = append(out, map[string]interface{}{
+			"ax":       ax.X,
+			"ay":       ax.Y,
+			"az":       ax.Z,
 			"id":       o.ID,
 			"kind":     o.Kind,
 			"location": o.Location,
