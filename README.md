@@ -127,6 +127,8 @@ While a move is unresolved, `reset` refuses to run, because it would set the bot
 | `neck_grip_from_top_mm` | Default 35. |
 | `approach_clearance_mm` | Hover height above the grip point before the straight-down move. Default 120. |
 | `place_drop_mm` | Release height above resting height. Default 3. |
+| `hole_place_drop_mm` | Release height for fridge holes, overriding `place_drop_mm`. May be negative (down to -30) when the floor is lower than modeled: the pads slip a little on the glass instead of dropping the bottle. |
+| `slow_place_mm` | The last part of every place descent runs at low speed (xArm speed 8) so bottles are set down gently. Default 40; negative turns it off. |
 | `carry_pull_in_mm` | `{x, y}` horizontal shift of the full-height carry point above a fridge hole, normally toward the arm, for holes too far out to reach at full height. A bottle is lifted straight up only until its base clears the cover top + `carry_clearance_mm` (the "lift" point), then a planned move takes it up and over to the carry point, around the other bottles; placing is the reverse. Default no shift. `fridge-observe` reports each hole's `lift` and `carry` points. |
 | `pick_retry_offset_mm` | When a pick (from a fridge hole or the stage) misses (checked with `IsHoldingSomething` after closing and again after lifting), reopen and slide this far toward world +X at grip height and close again, then toward −X; the arm only goes up after a good grab or the last miss. If all three miss, the bottle is left where it was and the fridge faults. Default 10; negative disables. |
 | `bottle_width_mm` | Collision width of a bottle. Default 80. |

@@ -29,6 +29,7 @@ const (
 	defaultCarryClearanceMm  = 20
 	defaultPlaceDropMm       = 3
 	defaultPickRetryMm       = 10
+	defaultSlowPlaceMm       = 40
 	defaultBottleWidthMm     = 80
 	defaultTagSamples        = 5
 	defaultMaxTagTiltDeg     = 20
@@ -134,6 +135,16 @@ type Config struct {
 
 	// PlaceDropMm is how far above resting height the bottle is released.
 	PlaceDropMm float64 `json:"place_drop_mm,omitempty"`
+
+	// HolePlaceDropMm overrides PlaceDropMm for fridge holes. It may be
+	// negative: the release point is then that far below the modeled floor,
+	// for a floor that sits lower than the model (the pads slip a little on
+	// the glass rather than drop the bottle). Unset: PlaceDropMm.
+	HolePlaceDropMm *float64 `json:"hole_place_drop_mm,omitempty"`
+
+	// SlowPlaceMm is the last part of a place descent done at low speed, so
+	// the bottle is set down gently. Default 40; negative turns it off.
+	SlowPlaceMm float64 `json:"slow_place_mm,omitempty"`
 
 	// PickRetryOffsetMm: when a pick from a fridge hole closes on nothing,
 	// the pick is tried once more this far toward world +X and once toward
@@ -401,6 +412,9 @@ func (c *Config) Validate(defaultBottleHeight float64) error {
 	if c.TagSamples < 0 {
 		return fmt.Errorf("fridge: tag_samples must not be negative")
 	}
+	if c.HolePlaceDropMm != nil && *c.HolePlaceDropMm < -30 {
+		return fmt.Errorf("fridge: hole_place_drop_mm must be at least -30")
+	}
 	return nil
 }
 
@@ -436,6 +450,23 @@ func (c *Config) ApproachClearance() float64 {
 // PlaceDrop is the release height above resting height, in mm.
 func (c *Config) PlaceDrop() float64 {
 	return orDefault(c.PlaceDropMm, defaultPlaceDropMm)
+}
+
+// PlaceDropAt is the release height above resting height at s, in mm:
+// HolePlaceDropMm for a fridge hole when set, otherwise PlaceDrop.
+func (c *Config) PlaceDropAt(s Spot) float64 {
+	if s.HoleZ != 0 && c.HolePlaceDropMm != nil {
+		return *c.HolePlaceDropMm
+	}
+	return c.PlaceDrop()
+}
+
+// SlowPlace is the length of the slow end of a place descent, in mm; 0 off.
+func (c *Config) SlowPlace() float64 {
+	if c.SlowPlaceMm < 0 {
+		return 0
+	}
+	return orDefault(c.SlowPlaceMm, defaultSlowPlaceMm)
 }
 
 // PickRetryOffsets are the world-X shifts tried, in order, when a pick from

@@ -378,3 +378,30 @@ func TestHoleSpotSetsHoleZ(t *testing.T) {
 		t.Fatalf("HoleZ %v", s.HoleZ)
 	}
 }
+
+func TestPlaceDropAt(t *testing.T) {
+	c := &Config{}
+	hole := Spot{Name: "T0-1", HoleZ: 70}
+	stage := Spot{Name: Stage}
+	if c.PlaceDropAt(hole) != 3 || c.PlaceDropAt(stage) != 3 {
+		t.Fatal("defaults")
+	}
+	d := -7.0
+	c.HolePlaceDropMm = &d
+	if c.PlaceDropAt(hole) != -7 || c.PlaceDropAt(stage) != 3 {
+		t.Fatal("hole override only applies to holes")
+	}
+	if c.SlowPlace() != 40 {
+		t.Fatal("slow default")
+	}
+	c.SlowPlaceMm = -1
+	if c.SlowPlace() != 0 {
+		t.Fatal("slow off")
+	}
+	bad := -31.0
+	c2 := testConfig()
+	c2.HolePlaceDropMm = &bad
+	if c2.Validate(300) == nil {
+		t.Fatal("expected validation error")
+	}
+}

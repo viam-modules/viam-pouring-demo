@@ -129,7 +129,12 @@ func (fr *fridgeRobot) free(ctx context.Context, dst *referenceframe.PoseInFrame
 
 // straight moves the gripper along a line (vertical, for every caller).
 func (fr *fridgeRobot) straight(ctx context.Context, spot fridge.Spot, dst *referenceframe.PoseInFrame, tag string) error {
-	SetXarmSpeedLog(ctx, fr.vc.c.FridgeArm, 25, 25, fr.vc.logger)
+	return fr.straightSpeed(ctx, spot, dst, tag, 25)
+}
+
+// straightSpeed is straight at the given xArm speed and acceleration.
+func (fr *fridgeRobot) straightSpeed(ctx context.Context, spot fridge.Spot, dst *referenceframe.PoseInFrame, tag string, speed float64) error {
+	SetXarmSpeedLog(ctx, fr.vc.c.FridgeArm, speed, speed, fr.vc.logger)
 	_, err := fr.vc.c.Motion.Move(ctx, motion.MoveReq{
 		ComponentName: fr.gripperName(),
 		Destination:   dst,
@@ -334,10 +339,22 @@ func (fr *fridgeRobot) Release(ctx context.Context, to fridge.Spot, bev fridge.B
 			return err
 		}
 	}
-	// Down the bottle's axis to just above resting height.
-	g := fr.cfg.GripPoint(to, bev).Add(to.UpAxis().Scale(fr.cfg.PlaceDrop()))
+	// Down the bottle's axis to just above resting height, the last part
+	// slowly so the bottle is set down rather than dropped.
+	g := fr.cfg.GripPoint(to, bev).Add(to.UpAxis().Scale(fr.cfg.PlaceDropAt(to)))
 	place := alongAxis(g, to.UpAxis(), to.GripThetaDeg)
-	if err := fr.straight(ctx, to, place, "fridge-place-descend-"+to.Name); err != nil {
+	if slow := fr.cfg.SlowPlace(); slow > 0 {
+		above := alongAxis(g.Add(to.UpAxis().Scale(slow)), to.UpAxis(), to.GripThetaDeg)
+		if err := fr.straight(ctx, to, above, "fridge-place-descend-"+to.Name); err != nil {
+			fr.vc.logger.Warnf("fridge: straight descent to %s failed (%v); planning an upright move instead", to.Name, err)
+			if err2 := fr.freeHoldingOriented(ctx, above, to, bev, others, "fridge-place-descend-planned-"+to.Name, 10); err2 != nil {
+				return errors.Join(err, err2)
+			}
+		}
+		if err := fr.straightSpeed(ctx, to, place, "fridge-place-settle-"+to.Name, 8); err != nil {
+			return err
+		}
+	} else if err := fr.straight(ctx, to, place, "fridge-place-descend-"+to.Name); err != nil {
 		// The carry can end in an arm configuration (elbow near its limit)
 		// from which no straight descent exists. Plan to the same pose
 		// instead, keeping the bottle upright, which lets the arm re-fold.
