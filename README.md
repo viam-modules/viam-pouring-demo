@@ -190,6 +190,7 @@ These work in loop mode too, except `fridge-step` and `fridge-observe`.
 | `{"fridge-set": {"location": "T0-3", "beverage": "water"}}` | Records what is physically at one location (`"stage"` or a hole). An empty `beverage` means empty. |
 | `{"fridge-restock": {"T0-1": "pinot", "T0-2": ""}}` | Records the inventory after refilling by hand. Holes not listed are left as they are. |
 | `{"fridge-return": true}` | Returns the staged bottle to the fridge as soon as the arms are free (manual or loop mode). |
+| `{"stop": true}` | Stops the arms, and also ends any running fridge sequence (it does not go on to its next move) and faults the fridge so nothing resumes by itself. Check the bottles, then `fridge-retry` to finish the interrupted move, or fix the state with `fridge-set` and `fridge-clear-fault`. |
 | `{"fridge-scene": true}` | The fridge scene (bottles, tags, empty holes) as data. Read by the `fridge-scene` world state store. |
 | `{"fridge-retry": true}` | Clears a fault but keeps the interrupted move, so it is retried. |
 | `{"fridge-clear-fault": true}` | Clears a fault and forgets the interrupted move. Fix the state with `fridge-set` first. |

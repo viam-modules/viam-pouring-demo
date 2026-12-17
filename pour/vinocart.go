@@ -204,6 +204,11 @@ type VinoCart struct {
 	fridgeRobot  *fridgeRobot
 	fridgeCancel context.CancelFunc
 	fridgeWG     sync.WaitGroup
+
+	// Contexts of running fridge sequences, cancelled by the stop command.
+	stopMu      sync.Mutex
+	stopSeq     int
+	stopCancels map[int]context.CancelFunc
 }
 
 // setBottleHeight places the bottle-top frame for a bottle of the given
@@ -258,9 +263,15 @@ func (vc *VinoCart) DoCommand(ctx context.Context, cmd map[string]interface{}) (
 	}
 
 	if cmd["stop"] == true {
+		// End any fridge sequence first, so it doesn't go on to its next
+		// move once the arm stops.
+		stopped := vc.stopFridgeSequences()
 		errs := []error{vc.c.Arm.Stop(ctx, nil), vc.c.BottleArm.Stop(ctx, nil)}
 		if vc.c.FridgeArm != nil && vc.c.FridgeArm.Name() != vc.c.Arm.Name() && vc.c.FridgeArm.Name() != vc.c.BottleArm.Name() {
 			errs = append(errs, vc.c.FridgeArm.Stop(ctx, nil))
+		}
+		if stopped && vc.fridge != nil {
+			errs = append(errs, vc.fridge.Halt("stopped by the stop command; check the bottles, then fridge-retry to finish the move or fridge-set and fridge-clear-fault"))
 		}
 		return nil, multierr.Combine(errs...)
 	}

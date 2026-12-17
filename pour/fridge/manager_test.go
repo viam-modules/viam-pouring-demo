@@ -669,3 +669,30 @@ func TestScene(t *testing.T) {
 		t.Fatalf("%+v", b)
 	}
 }
+
+func TestHaltFaultsAndBlocksWork(t *testing.T) {
+	m, _ := newTestManager(t, testConfig(), filepath.Join(t.TempDir(), "s.json"))
+	if err := m.Select("white"); err != nil {
+		t.Fatal(err)
+	}
+	if !m.NeedsWork() {
+		t.Fatal("expected work")
+	}
+	if err := m.Halt("stopped"); err != nil {
+		t.Fatal(err)
+	}
+	if m.NeedsWork() || m.Snapshot().Fault != "stopped" {
+		t.Fatalf("%+v", m.Snapshot())
+	}
+	// A fault set by the interrupted step is kept, after the reason.
+	m2, _ := newTestManager(t, testConfig(), filepath.Join(t.TempDir(), "s2.json"))
+	_ = m2.fault("pick failed: context canceled")
+	_ = m2.Halt("stopped")
+	if f := m2.Snapshot().Fault; f != "stopped (pick failed: context canceled)" {
+		t.Fatal(f)
+	}
+	_ = m2.Halt("stopped")
+	if f := m2.Snapshot().Fault; f != "stopped (pick failed: context canceled)" {
+		t.Fatal("halt twice:", f)
+	}
+}

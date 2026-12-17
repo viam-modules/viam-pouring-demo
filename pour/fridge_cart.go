@@ -33,6 +33,40 @@ func (vc *VinoCart) releaseMotion() {
 	<-vc.motionLock
 }
 
+// stoppable derives a context that the stop command cancels. Fridge
+// sequences run under one, so stop ends the whole sequence, not just the
+// move in progress.
+func (vc *VinoCart) stoppable(parent context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	vc.stopMu.Lock()
+	if vc.stopCancels == nil {
+		vc.stopCancels = map[int]context.CancelFunc{}
+	}
+	vc.stopSeq++
+	id := vc.stopSeq
+	vc.stopCancels[id] = cancel
+	vc.stopMu.Unlock()
+	return ctx, func() {
+		vc.stopMu.Lock()
+		delete(vc.stopCancels, id)
+		vc.stopMu.Unlock()
+		cancel()
+	}
+}
+
+// stopFridgeSequences cancels every running fridge sequence and reports
+// whether there was one.
+func (vc *VinoCart) stopFridgeSequences() bool {
+	vc.stopMu.Lock()
+	defer vc.stopMu.Unlock()
+	stopped := len(vc.stopCancels) > 0
+	for id, cancel := range vc.stopCancels {
+		cancel()
+		delete(vc.stopCancels, id)
+	}
+	return stopped
+}
+
 func (vc *VinoCart) withMotion(ctx context.Context, f func() error) error {
 	if err := vc.acquireMotion(ctx); err != nil {
 		return err
@@ -122,6 +156,8 @@ func (vc *VinoCart) fridgeStepLocked(ctx context.Context) error {
 	prev := vc.getStatus()
 	vc.setStatus(status)
 	defer vc.setStatus(prev)
+	ctx, done := vc.stoppable(ctx)
+	defer done()
 	_, err := vc.fridge.Step(ctx, vc.fridgeRobot)
 	return err
 }
@@ -162,6 +198,8 @@ func (vc *VinoCart) fridgeBeforeDemo(ctx context.Context) error {
 	prev := vc.getStatus()
 	vc.setStatus("swapping")
 	defer vc.setStatus(prev)
+	ctx, done := vc.stoppable(ctx)
+	defer done()
 	return vc.fridge.EnsureStaged(ctx, vc.fridgeRobot)
 }
 
@@ -236,6 +274,8 @@ func (vc *VinoCart) fridgeDoCommand(ctx context.Context, cmd map[string]interfac
 		}
 		var res map[string]interface{}
 		err = vc.withMotion(ctx, func() error {
+			ctx, done := vc.stoppable(ctx)
+			defer done()
 			obs, spots, err := vc.fridge.Observe(ctx, vc.fridgeRobot, tagID)
 			if err != nil {
 				return err

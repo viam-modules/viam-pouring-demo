@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -586,6 +587,21 @@ func (m *Manager) recover(ctx context.Context, r Robot) error {
 	default:
 		return m.fault(fmt.Sprintf("%q was being carried from %q to %q and the gripper is now empty; find the bottle and use fridge-set", t.Beverage, t.From, t.To))
 	}
+}
+
+// Halt faults the fridge with reason, unless it is already faulted, so no
+// more fridge work runs until a person clears it. The stop command uses it.
+func (m *Manager) Halt(reason string) error {
+	m.logger.Warnf("fridge: halted: %s", reason)
+	return m.commit(func(s *State) error {
+		if s.Fault == "" {
+			s.Fault = reason
+		} else if !strings.HasPrefix(s.Fault, reason) {
+			// The interrupted step may have faulted first, on the cancel.
+			s.Fault = reason + " (" + s.Fault + ")"
+		}
+		return nil
+	})
 }
 
 func (m *Manager) fault(msg string) error {
