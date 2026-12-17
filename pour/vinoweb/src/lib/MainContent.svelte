@@ -91,31 +91,22 @@
 </main>
 
 <style>
+  /* Right column of the blueprint frame: status cell, then the content cell. */
   .main-content {
-    background-color: white;
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    height: 90%;
-    width: 95%;
-    border-radius: 12px;
-    overflow: hidden;
-    padding: 20px;
-    margin: auto 0;
+    min-height: 0;
+    min-width: 0;
   }
 
   .status-bar {
-    display: flex;
-    align-items: center;
     flex-shrink: 0;
+    border-bottom: 1px solid var(--grey);
   }
 
   .content-area {
     flex: 1;
     min-height: 0;
-    background: #ddd;
-    border-radius: 16px;
-    padding: 15px;
     overflow: hidden;
   }
 
@@ -126,17 +117,17 @@
   .content-area.pour-only {
     display: grid;
     grid-template-rows: 1fr;
+    padding: var(--cell-pad);
   }
 
+  /* Two cameras stacked in cells split by a 1px line, no gaps. */
   .content-area.cameras {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: 1fr 1fr;
-    gap: 12px;
-    align-items: stretch;
   }
 
-  .cam-top { grid-row: 1; }
+  .cam-top { grid-row: 1; border-bottom: 1px solid var(--grey); }
   .cam-bottom { grid-row: 2; }
 
   .content-area.cameras.with-pcd {
@@ -156,14 +147,13 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    border-right: 1px solid var(--grey);
   }
 
   .pcd-view-wrap {
     position: relative;
     flex: 1;
     min-height: 0;
-    border-radius: 8px;
-    overflow: hidden;
     display: flex;
     flex-direction: column;
   }
@@ -179,5 +169,6 @@
     display: flex;
     justify-content: center;
     align-items: center;
+    padding: calc(var(--cell-pad) / 2) var(--cell-pad);
   }
 </style>

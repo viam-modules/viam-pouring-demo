@@ -1,6 +1,7 @@
 <script lang="ts">
-  // A translucent wine level that rises over the pour camera as the pour
-  // progresses. `percent` is the cart's pour_percent (0-100), or null when the
+  // A translucent level of brand light (green to lime, atmosphere only) that
+  // rises over the pour camera as the pour progresses, with a brand progress
+  // bar along the bottom. `percent` is the cart's pour_percent (0-100), or null when the
   // pour has no progress measure; then a low, gently moving level is shown.
   let { percent = null }: { percent?: number | null } = $props();
 
@@ -45,10 +46,13 @@
       <span class="bubble b3"></span>
       <span class="bubble b4"></span>
     </div>
-    {#if known}
-      <span class="label">{Math.round(clamped)}%</span>
-    {/if}
   </div>
+  {#if known}
+    <div class="progress">
+      <div class="track"><span style="width: {clamped}%"></span></div>
+      <span class="value">{Math.round(clamped)}%</span>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -70,7 +74,7 @@
   .body {
     position: absolute;
     inset: 0;
-    background: linear-gradient(to bottom, rgba(196, 29, 82, 0.34), rgba(92, 10, 38, 0.52));
+    background: linear-gradient(to bottom, rgba(196, 244, 0, 0.1), rgba(39, 100, 58, 0.34));
     overflow: hidden;
   }
 
@@ -87,8 +91,8 @@
     animation-duration: 11s;
     animation-direction: reverse;
   }
-  .wave.back path { fill: rgba(240, 70, 120, 0.2); }
-  .wave.front path { fill: rgba(196, 29, 82, 0.34); }
+  .wave.back path { fill: rgba(196, 244, 0, 0.08); }
+  .wave.front path { fill: rgba(196, 244, 0, 0.12); }
 
   @keyframes slide {
     from { transform: translateX(0); }
@@ -109,7 +113,7 @@
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: rgba(255, 255, 255, 0.28);
+    background: rgba(196, 244, 0, 0.35);
     animation: rise 3.6s ease-in infinite;
   }
   .b1 { left: 18%; animation-delay: 0s; }
@@ -122,20 +126,42 @@
     100% { transform: translateY(-120px); opacity: 0; }
   }
 
-  .label {
+  /* ProgressBar: 4px track, lime fill, value in mono beside it. */
+  .progress {
     position: absolute;
-    right: 16px;
-    bottom: 12px;
-    font-family: "IBM Plex Mono", monospace;
-    font-size: 0.9rem;
-    font-weight: 600;
-    color: rgba(255, 255, 255, 0.85);
-    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
-    letter-spacing: 0.04em;
+    left: calc(12px * var(--scale));
+    right: calc(12px * var(--scale));
+    bottom: calc(12px * var(--scale));
+    display: flex;
+    align-items: center;
+    gap: calc(12px * var(--scale));
+  }
+
+  .track {
+    flex: 1;
+    height: 4px;
+    background: rgba(58, 58, 58, 0.85);
+  }
+
+  .track span {
+    display: block;
+    height: 100%;
+    background: var(--brand-1);
+    transition: width 0.9s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .value {
+    min-width: 4ch;
+    text-align: right;
+    font-family: var(--font-mono);
+    font-size: var(--caption);
+    color: var(--text);
+    padding: 2px 6px;
+    background: var(--black-secondary);
   }
 
   @media (prefers-reduced-motion: reduce) {
     .wave, .bubble, .indeterminate .liquid { animation: none; }
-    .liquid { transition: none; }
+    .liquid, .track span { transition: none; }
   }
 </style>

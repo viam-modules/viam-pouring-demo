@@ -93,9 +93,7 @@
 
 <main>
   {#if myState.error}
-    <h1 style="color: red;">
-      {myState.error}
-    </h1>
+    <p class="error mono">{myState.error}</p>
   {/if}
 
   {#if myState.host}
@@ -103,17 +101,18 @@
     <!-- <ComponentPreview host={myState.host} credentials={myState.credentials} /> -->
   {:else}
     <div class="credentials-form">
-      <p class="form-text">No host found, want to specify a default?</p>
+      <span class="eyebrow with-square">Setup</span>
+      <h3 class="form-title">Connect the kiosk to a machine.</h3>
       <div class="form-group">
-        <label for="in_host">Host:</label>
+        <label for="in_host">Host</label>
         <input id="in_host" type="text" />
       </div>
       <div class="form-group">
-        <label for="in_id">Key Id:</label>
+        <label for="in_id">API key ID</label>
         <input id="in_id" type="text" />
       </div>
       <div class="form-group">
-        <label for="in_key">Key:</label>
+        <label for="in_key">API key</label>
         <input id="in_key" type="password" />
       </div>
       <button onclick={saveHostInfo} class="save-button">Save</button>
@@ -122,67 +121,81 @@
 </main>
 
 <style>
-  .credentials-form {
-    background-color: rgba(255, 255, 255, 0.95);
-    padding: 30px;
-    border-radius: 10px;
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
-    max-width: 400px;
-    margin: 0 auto;
+  .error {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 2000;
+    padding: 12px var(--gutter);
+    font-size: var(--mono-chrome);
+    color: var(--status-error);
+    background: var(--black-secondary);
+    border-bottom: 1px solid var(--status-error);
   }
 
-  .form-text {
-    color: #333;
-    font-size: 18px;
-    margin-bottom: 20px;
-    font-weight: 500;
+  .credentials-form {
+    max-width: 480px;
+    margin: 15vh auto 0;
+    padding: 56px 40px;
+    background: var(--black-secondary);
+    border: 1px solid var(--grey);
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  .form-title {
+    margin-bottom: 8px;
   }
 
   .form-group {
-    margin-bottom: 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
   }
 
   .form-group label {
-    display: block;
-    color: #333;
-    font-weight: 500;
-    margin-bottom: 5px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: var(--text-muted);
   }
 
   .form-group input {
     width: 100%;
-    padding: 10px;
-    border: 2px solid #ddd;
-    border-radius: 5px;
-    font-size: 16px;
-    background-color: white;
-    color: #333;
+    padding: 12px 14px;
+    border: 1px solid var(--grey);
+    border-radius: 0;
+    background: var(--black);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 14px;
   }
 
   .form-group input:focus {
     outline: none;
-    border-color: #007bff;
-    box-shadow: 0 0 5px rgba(0, 123, 255, 0.3);
+    border-color: var(--brand-1);
   }
 
+  /* Button: lime, square, sentence case, black text. One per view. */
   .save-button {
-    background-color: #007bff;
-    color: white;
-    padding: 12px 24px;
+    align-self: flex-start;
+    margin-top: 8px;
+    background: var(--brand-1);
+    color: #000;
+    padding: 14px 25.6px;
     border: none;
-    border-radius: 5px;
+    border-radius: 0;
+    font-family: var(--font-sans);
     font-size: 16px;
-    font-weight: 500;
+    letter-spacing: -0.15px;
     cursor: pointer;
-    width: 100%;
-    transition: background-color 0.2s;
   }
 
-  .save-button:hover {
-    background-color: #0056b3;
-  }
-
-  .save-button:active {
-    background-color: #004085;
+  .save-button:focus-visible {
+    outline: 1px solid var(--text);
+    outline-offset: 3px;
   }
 </style>

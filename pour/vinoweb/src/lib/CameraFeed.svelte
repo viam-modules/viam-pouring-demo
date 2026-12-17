@@ -1,7 +1,6 @@
 <script lang="ts">
   import { CameraStream } from "@viamrobotics/svelte-sdk";
   import type { Snippet } from "svelte";
-  import { Tag } from "carbon-components-svelte";
 
   interface Props {
     name: string;
@@ -111,8 +110,8 @@
 
     {#if reconnecting}
       <div class="reconnect-overlay">
-        <div class="reconnect-spinner"></div>
-        <span class="reconnect-text">Reconnecting...</span>
+        <span class="reconnect-text">Reconnecting</span>
+        <div class="reconnect-bar" aria-hidden="true"><span></span></div>
       </div>
     {/if}
   {/if}
@@ -129,7 +128,7 @@
     </div>
   {/if}
   <div class="camera-label" class:disconnected={reconnecting && !stillImageUrl}>
-    <Tag type={reconnecting && !stillImageUrl ? "red" : "blue"} size="sm">{label}</Tag>
+    <span class="label-chip">{label}</span>
   </div>
 </div>
 
@@ -138,9 +137,8 @@
     position: relative;
     height: 100%;
     aspect-ratio: 16/9;
-    border-radius: 12px;
+    border-radius: 4px; /* radius only on photos and video */
     overflow: hidden;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
     background: #000;
     display: flex;
     justify-content: center;
@@ -170,28 +168,29 @@
 
   .camera-label {
     position: absolute;
-    top: 16px;
-    right: 16px;
+    top: calc(12px * var(--scale));
+    left: calc(12px * var(--scale));
     z-index: 10;
     user-select: none;
     pointer-events: none;
   }
 
-  .camera-label :global(.bx--tag) {
-    font-size: 0.875rem;
-    letter-spacing: 0.16px;
-    font-weight: 600;
-    padding: 0 12px;
-    height: 24px;
-    line-height: 24px;
-    background-color: rgba(180, 37, 244, 0.85);
-    color: #ffffff;
-    border: none;
-    border-radius: 15px;
+  /* Mono chrome chip: square, raised black, white label. */
+  .label-chip {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: var(--mono-chrome);
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    line-height: 1;
+    padding: calc(6px * var(--scale)) calc(10px * var(--scale));
+    background: var(--black-secondary);
+    color: var(--text);
   }
 
-  .camera-label.disconnected :global(.bx--tag) {
-    background-color: rgba(218, 30, 40, 0.85);
+  .camera-label.disconnected .label-chip {
+    color: var(--status-error);
+    box-shadow: inset 0 0 0 1px var(--status-error);
   }
 
   .reconnect-overlay {
@@ -203,29 +202,34 @@
     align-items: center;
     justify-content: center;
     gap: 12px;
-    background: rgba(0, 0, 0, 0.7);
-    backdrop-filter: blur(4px);
-  }
-
-  .reconnect-spinner {
-    width: 28px;
-    height: 28px;
-    border: 3px solid rgba(255, 255, 255, 0.2);
-    border-top-color: #4589ff;
-    border-radius: 50%;
-    animation: spin 0.8s linear infinite;
-  }
-
-  @keyframes spin {
-    to { transform: rotate(360deg); }
+    background: rgba(21, 19, 22, 0.8);
   }
 
   .reconnect-text {
-    color: #c6c6c6;
-    font-family: "IBM Plex Mono", monospace;
-    font-size: 0.8rem;
-    font-weight: 500;
-    letter-spacing: 0.05em;
+    font-family: var(--font-mono);
+    font-size: var(--mono-chrome);
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: var(--text-muted);
+  }
+
+  .reconnect-bar {
+    position: relative;
+    width: 160px;
+    height: 4px;
+    background: var(--grey);
+    overflow: hidden;
+  }
+  .reconnect-bar span {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 35%;
+    background: var(--brand-1);
+    animation: run 1.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+  }
+  @keyframes run {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(300%); }
   }
 
   .overlay.left {
@@ -233,16 +237,13 @@
     top: 16px;
     left: 16px;
     z-index: 20;
-    background: rgba(22, 22, 22, 0.75);
-    border-radius: 4px;
+    background: var(--black-secondary);
     padding: 16px;
-    color: #f4f4f4;
+    color: var(--text);
     min-width: 180px;
     max-width: 260px;
     pointer-events: none;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
-    backdrop-filter: blur(8px);
-    border: 1px solid #4589ff;
+    border: 1px solid var(--grey);
   }
 
   .overlay.left :global(table) {
@@ -254,17 +255,20 @@
   .overlay.left :global(th),
   .overlay.left :global(td) {
     background: transparent;
-    color: #f4f4f4;
-    border-bottom: 1px solid #393939;
+    color: var(--text);
+    border-bottom: 1px solid var(--grey);
     padding: 8px 16px 8px 0;
-    font-family: "IBM Plex Mono", monospace;
+    font-family: var(--font-mono);
     font-size: 0.875rem;
     line-height: 1.125rem;
   }
 
   .overlay.left :global(th) {
-    font-weight: 600;
-    border-bottom: 2px solid #4589ff;
-    color: #78a9ff;
+    font-family: var(--font-sans);
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 2px;
+    color: var(--text-muted);
+    font-weight: 400;
   }
 </style>

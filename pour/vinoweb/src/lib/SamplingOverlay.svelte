@@ -6,7 +6,7 @@
   // `done` of `total` samples are taken; the ring fills in one step per sample.
   let { done = 0, total = 3 }: { done?: number; total?: number } = $props();
 
-  const steps = ["Pressing Grapes...", "Distilling with AI...", "Measuring ABV..."];
+  const steps = ["Pressing grapes…", "Distilling with AI…", "Measuring ABV…"];
 
   const fraction = $derived(total > 0 ? Math.min(Math.max(done, 0), total) / total : 0);
   // One line of text per sample. If the cart takes more samples than there are
@@ -17,7 +17,7 @@
 
   // Ring geometry in SVG user units; the SVG scales with the viewport.
   const SIZE = 400;
-  const STROKE = 10;
+  const STROKE = 4; /* a 4px progress track, drawn as a ring */
   const R = (SIZE - STROKE) / 2;
   const CIRC = 2 * Math.PI * R;
   const dashOffset = $derived(CIRC * (1 - fraction));
@@ -49,10 +49,16 @@
     <div class="logo" aria-label="Viam">{@html logo}</div>
   </div>
 
-  <div class="step-text">
-    {#key stepIndex}
-      <p in:fade={{ duration: 300, delay: 150 }} out:fade={{ duration: 150 }}>{steps[stepIndex]}</p>
-    {/key}
+  <div class="caption">
+    <span class="eyebrow with-square">Vision check</span>
+    <div class="step-text">
+      {#key stepIndex}
+        <h2 in:fade={{ duration: 300, delay: 150 }} out:fade={{ duration: 150 }}>{steps[stepIndex]}</h2>
+      {/key}
+    </div>
+    <span class="mono count">
+      {String(Math.min(done, total)).padStart(2, "0")} / {String(total).padStart(2, "0")}
+    </span>
   </div>
 </div>
 
@@ -62,20 +68,19 @@
     container-type: size;
     width: 100%;
     height: 100%;
-    border-radius: 12px;
     overflow: hidden;
-    background: #000;
+    background: var(--black);
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
     gap: 6cqh;
-    color: #fff;
+    color: var(--text);
   }
 
   .ring-wrap {
     position: relative;
-    width: min(58cqh, 60cqw);
+    width: min(52cqh, 56cqw);
     aspect-ratio: 1;
   }
 
@@ -90,12 +95,12 @@
   }
 
   .ring .track {
-    stroke: rgba(255, 255, 255, 0.15);
+    stroke: var(--grey);
   }
 
   .ring .progress {
-    stroke: #fff;
-    stroke-linecap: round;
+    stroke: var(--brand-1);
+    stroke-linecap: butt; /* square, like everything else */
     transition: stroke-dashoffset 0.7s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
@@ -108,9 +113,16 @@
   }
 
   .logo :global(svg) {
-    width: 52%;
+    width: 46%;
     height: auto;
-    fill: #fff;
+    fill: var(--text);
+  }
+
+  .caption {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: calc(14px * var(--scale));
   }
 
   .step-text {
@@ -118,16 +130,15 @@
     text-align: center;
   }
 
-  /* Stack the outgoing and incoming lines in one cell so they cross-fade.
-     Size is set on the <p> itself: Carbon's stylesheet sizes every <p>. */
-  .step-text p {
+  /* Stack the outgoing and incoming lines in one cell so they cross-fade. */
+  .step-text h2 {
     grid-area: 1 / 1;
-    margin: 0;
-    color: #fff;
-    font-size: clamp(1.25rem, 6cqh, 3rem);
-    line-height: 1.2;
-    font-weight: 400;
-    letter-spacing: 0.01em;
+    color: var(--text);
+  }
+
+  .count {
+    font-size: var(--caption);
+    color: var(--text-muted);
   }
 
   @media (prefers-reduced-motion: reduce) {

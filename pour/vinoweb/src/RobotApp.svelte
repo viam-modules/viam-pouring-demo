@@ -8,6 +8,7 @@
   import SamplingOverlay from "./lib/SamplingOverlay.svelte";
   import PourDoneOverlay from "./lib/PourDoneOverlay.svelte";
   import PointCloud3D from "./lib/PointCloud3D.svelte";
+  import BrandPanel from "./lib/BrandPanel.svelte";
   import type { SegmentedObject } from "./lib/types.js";
   import { parseVisionCupObjects } from "./lib/parseVisionCups.js";
 
@@ -389,7 +390,7 @@
 </script>
 
 <div class="app-container">
-  <aside class="sidebar"></aside>
+  <BrandPanel {status} />
   <MainContent
     {status}
     takeover={showSampling
@@ -429,44 +430,45 @@
       cupHeightMm={pickupCupHeightMm}
       cupWidthMm={pickupCupWidthMm}
     />
-    <span class="pickup-cloud-caption">
-      Your glass · {pickupCloudSamples} sample{pickupCloudSamples === 1 ? "" : "s"} combined
-    </span>
+    <div class="pickup-cloud-caption">
+      <span class="eyebrow with-square">Your glass</span>
+      <span class="mono samples">{String(pickupCloudSamples).padStart(2, "0")} samples combined</span>
+    </div>
   </div>
 {/snippet}
 
 <style>
+  /* Blueprint frame: one box of 1px lines inside a 40px gutter. */
   .app-container {
-    height: calc(100vh - 80px);
-    width: 100%;
-    max-width: 1920px;
-    margin: 0 auto;
+    position: fixed;
+    inset: var(--gutter);
     display: grid;
-    grid-template-columns: 34.4% 65.6%;
-    grid-template-rows: 1fr;
+    grid-template-columns: 34.4% minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    border: 1px solid var(--grey);
     overflow: hidden;
   }
-  .sidebar { color: white; padding: 40px; overflow-y: auto; }
 
   .pickup-cloud {
     position: relative;
     width: 100%;
     height: 100%;
-    border-radius: 12px;
     overflow: hidden;
-    background: #1a1a2e;
+    background: var(--black-secondary);
   }
 
   .pickup-cloud-caption {
     position: absolute;
-    top: 16px;
-    left: 16px;
-    padding: 4px 12px;
-    border-radius: 15px;
-    background: rgba(180, 37, 244, 0.85);
-    color: #fff;
-    font-size: 0.875rem;
-    font-weight: 600;
-    letter-spacing: 0.16px;
+    top: var(--cell-pad);
+    left: var(--cell-pad);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    pointer-events: none;
+  }
+
+  .pickup-cloud-caption .samples {
+    font-size: var(--mono-chrome);
+    color: var(--text);
   }
 </style>
