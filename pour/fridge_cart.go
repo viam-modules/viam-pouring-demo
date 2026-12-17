@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/golang/geo/r3"
@@ -163,8 +164,11 @@ func (vc *VinoCart) fridgeWorker(ctx context.Context) {
 	}
 }
 
-// pourSelected runs the full demo for a guest's staged selection, if a
-// glass is on the table. Call it with the motion lock held.
+// pourSelected runs the full demo for a guest's staged selection. Call it
+// with the motion lock held. The glass can only be seen once the arms are
+// back at prep (the cup camera is on the left arm, which has just been at
+// the fridge), so this doesn't look first: FullDemo's Touch resets the arms
+// and then looks, and with no glass it stops there.
 func (vc *VinoCart) pourSelected(ctx context.Context) error {
 	s := vc.fridge.Snapshot()
 	if s.Fault != "" || s.Staged() == "" {
@@ -173,19 +177,16 @@ func (vc *VinoCart) pourSelected(ctx context.Context) error {
 	if vc.loopCancel != nil {
 		return nil // the loop pours
 	}
-	cups, err := vc.FindCups(ctx)
-	if err != nil {
-		return err
-	}
-	if len(cups) == 0 {
-		vc.logger.Infof("fridge: %q is staged; no glass on the table, so not pouring", s.Staged())
-		return nil
-	}
-	vc.logger.Infof("fridge: %q is staged and a glass is waiting; running the demo", s.Staged())
+	vc.logger.Infof("fridge: %q is staged; running the demo", s.Staged())
 	ctx, done := vc.stoppableHalting(ctx, false)
 	defer done()
 	defer vc.setStatus("manual mode")
-	return vc.FullDemo(ctx)
+	err := vc.FullDemo(ctx)
+	if errors.Is(err, errNoObjects) || (err != nil && strings.Contains(err.Error(), "matching object")) {
+		vc.logger.Infof("fridge: no glass on the table, so not pouring %q", s.Staged())
+		return nil
+	}
+	return err
 }
 
 // fridgeStepLocked runs one Step with the motion lock held, showing what the
