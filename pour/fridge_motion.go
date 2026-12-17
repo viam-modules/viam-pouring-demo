@@ -156,8 +156,10 @@ func (fr *fridgeRobot) Pick(ctx context.Context, from fridge.Spot, bev fridge.Be
 	if err != nil {
 		return err
 	}
-	hover := alongAxis(fr.cfg.HoverPoint(from, bev), from.UpAxis(), from.GripThetaDeg)
-	if err := fr.free(ctx, hover, ws, "fridge-pick-approach-"+from.Name); err != nil {
+	// Approach to just above the cap; for a far fridge hole the full carry
+	// height straight above it can be out of reach.
+	approach := alongAxis(fr.cfg.LiftPoint(from, bev), from.UpAxis(), from.GripThetaDeg)
+	if err := fr.free(ctx, approach, ws, "fridge-pick-approach-"+from.Name); err != nil {
 		return err
 	}
 
@@ -192,8 +194,8 @@ func (fr *fridgeRobot) Pick(ctx context.Context, from fridge.Spot, bev fridge.Be
 			return err
 		}
 		if got {
-			hover := alongAxis(fr.cfg.HoverPoint(spot, bev), spot.UpAxis(), spot.GripThetaDeg)
-			if err := fr.straight(ctx, spot, hover, "fridge-pick-lift-"+suffix); err != nil {
+			lift := alongAxis(fr.cfg.LiftPoint(spot, bev), spot.UpAxis(), spot.GripThetaDeg)
+			if err := fr.straight(ctx, spot, lift, "fridge-pick-lift-"+suffix); err != nil {
 				return err
 			}
 			// A grip on the edge of the cap can hold on closing and slip on
@@ -203,7 +205,13 @@ func (fr *fridgeRobot) Pick(ctx context.Context, from fridge.Spot, bev fridge.Be
 				return err
 			}
 			if holding {
-				return nil
+				if !fr.cfg.TwoStage(spot, bev) {
+					return nil
+				}
+				// Out of the hole: up to full carry height with a planned
+				// move, pulling in toward the arm, over the other bottles.
+				carry := alongAxis(fr.cfg.CarryPoint(spot, bev), spot.UpAxis(), spot.GripThetaDeg)
+				return fr.freeHolding(ctx, carry, spot, bev, others, "fridge-pick-rise-"+suffix)
 			}
 			fr.vc.logger.Warnf("fridge: %q slipped out of the gripper lifting from %s", bev.ID, from.Name)
 			atGrip = false // up at hover; the next try descends again
@@ -213,8 +221,8 @@ func (fr *fridgeRobot) Pick(ctx context.Context, from fridge.Spot, bev fridge.Be
 		}
 	}
 	if atGrip {
-		hover := alongAxis(fr.cfg.HoverPoint(spot, bev), spot.UpAxis(), spot.GripThetaDeg)
-		if err := fr.straight(ctx, spot, hover, "fridge-pick-empty-retreat-"+from.Name); err != nil {
+		lift := alongAxis(fr.cfg.LiftPoint(spot, bev), spot.UpAxis(), spot.GripThetaDeg)
+		if err := fr.straight(ctx, spot, lift, "fridge-pick-empty-retreat-"+from.Name); err != nil {
 			return err
 		}
 	}
@@ -239,6 +247,14 @@ func (fr *fridgeRobot) grabbed(ctx context.Context) (bool, error) {
 }
 
 func (fr *fridgeRobot) Carry(ctx context.Context, to fridge.Spot, bev fridge.Beverage, others []fridge.Occupied) error {
+	dst := alongAxis(fr.cfg.CarryPoint(to, bev), to.UpAxis(), to.GripThetaDeg)
+	return fr.freeHolding(ctx, dst, to, bev, others, "fridge-carry-"+to.Name)
+}
+
+// freeHolding is a planned move with a bottle in the gripper: the other
+// bottles are obstacles and the carried bottle is attached to the gripper.
+// near is the spot being left or reached, for the stage's allowed overlaps.
+func (fr *fridgeRobot) freeHolding(ctx context.Context, dst *referenceframe.PoseInFrame, near fridge.Spot, bev fridge.Beverage, others []fridge.Occupied, tag string) error {
 	obstacles, err := fr.bottleObstacles(others)
 	if err != nil {
 		return err
@@ -251,16 +267,24 @@ func (fr *fridgeRobot) Carry(ctx context.Context, to fridge.Spot, bev fridge.Bev
 	allow := []motionplan.CollisionSpecification{}
 	if carried != nil {
 		transforms = append(transforms, carried)
-		allow = fr.allows(to, carriedBottleName)
+		allow = fr.allows(near, carriedBottleName)
 	}
 	ws, err := referenceframe.NewWorldState(obstacles, transforms)
 	if err != nil {
 		return err
 	}
-	return fr.free(ctx, alongAxis(fr.cfg.HoverPoint(to, bev), to.UpAxis(), to.GripThetaDeg), ws, "fridge-carry-"+to.Name, allow...)
+	return fr.free(ctx, dst, ws, tag, allow...)
 }
 
-func (fr *fridgeRobot) Release(ctx context.Context, to fridge.Spot, bev fridge.Beverage) error {
+func (fr *fridgeRobot) Release(ctx context.Context, to fridge.Spot, bev fridge.Beverage, others []fridge.Occupied) error {
+	lift := alongAxis(fr.cfg.LiftPoint(to, bev), to.UpAxis(), to.GripThetaDeg)
+	if fr.cfg.TwoStage(to, bev) {
+		// From the carry point down to just above the hole, around the
+		// other bottles; then straight down into it.
+		if err := fr.freeHolding(ctx, lift, to, bev, others, "fridge-place-lower-"+to.Name); err != nil {
+			return err
+		}
+	}
 	// Down the bottle's axis to just above resting height.
 	g := fr.cfg.GripPoint(to, bev).Add(to.UpAxis().Scale(fr.cfg.PlaceDrop()))
 	if err := fr.straight(ctx, to, alongAxis(g, to.UpAxis(), to.GripThetaDeg), "fridge-place-descend-"+to.Name); err != nil {
@@ -272,7 +296,7 @@ func (fr *fridgeRobot) Release(ctx context.Context, to fridge.Spot, bev fridge.B
 	if !sleepCtx(ctx, 300*time.Millisecond) {
 		return ctx.Err()
 	}
-	return fr.straight(ctx, to, alongAxis(fr.cfg.HoverPoint(to, bev), to.UpAxis(), to.GripThetaDeg), "fridge-place-retreat-"+to.Name)
+	return fr.straight(ctx, to, lift, "fridge-place-retreat-"+to.Name)
 }
 
 func (fr *fridgeRobot) IsHolding(ctx context.Context) (bool, error) {

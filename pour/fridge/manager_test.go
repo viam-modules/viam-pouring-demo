@@ -46,7 +46,7 @@ func (r *fakeRobot) Carry(ctx context.Context, to Spot, bev Beverage, others []O
 	return r.carryErr
 }
 
-func (r *fakeRobot) Release(ctx context.Context, to Spot, bev Beverage) error {
+func (r *fakeRobot) Release(ctx context.Context, to Spot, bev Beverage, others []Occupied) error {
 	r.calls = append(r.calls, "release "+to.Name)
 	r.holding = false
 	return nil

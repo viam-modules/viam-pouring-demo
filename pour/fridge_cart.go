@@ -315,6 +315,8 @@ func (vc *VinoCart) tilePoses(obs fridge.TileObservation, spots []fridge.Spot, b
 			"bottle_base": pt(sp.Base),
 			"grip":        pt(vc.conf.Fridge.GripPoint(sp, bev)),
 			"hover":       pt(vc.conf.Fridge.HoverPoint(sp, bev)),
+			"lift":        pt(vc.conf.Fridge.LiftPoint(sp, bev)),
+			"carry":       pt(vc.conf.Fridge.CarryPoint(sp, bev)),
 		}
 	}
 	return map[string]interface{}{

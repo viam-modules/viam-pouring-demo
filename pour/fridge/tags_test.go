@@ -308,3 +308,73 @@ func TestLiftClearsOtherBottles(t *testing.T) {
 		t.Fatalf("lifted base %.1f, want >= %.1f", lifted.Z, top+20)
 	}
 }
+
+func TestTwoStageLiftFarHole(t *testing.T) {
+	c := &Config{
+		CoverTopAboveFloorMm: 136.5,
+		CarryClearanceMm:     40,
+		CarryPullInMm:        Point{X: 80, Y: 5, Z: 999},
+	}
+	bev := Beverage{ID: "b", BottleHeightMm: 315}
+	// A vertical hole whose cover top is at z 71.7 (the vino1 wedge setup).
+	s := Spot{
+		Name:   "T0-3",
+		Base:   Point{X: -473.6, Y: -25.2, Z: 71.7 - 136.5},
+		ClearZ: 71.7 - 136.5 + 315, // tallest bottle top
+		HoleZ:  71.7,
+		Axis:   Up,
+	}
+	grip := c.GripPoint(s, bev)
+	lift := c.LiftPoint(s, bev)
+	hover := c.HoverPoint(s, bev)
+	carry := c.CarryPoint(s, bev)
+
+	// Lift: base just clears cover top + clearance, straight above the grip.
+	if lift.X != grip.X || lift.Y != grip.Y {
+		t.Fatalf("lift not above grip: %+v vs %+v", lift, grip)
+	}
+	if base := lift.Z - (grip.Z - s.Base.Z); math.Abs(base-(71.7+40)) > 1e-6 {
+		t.Fatalf("lifted base at %v, want %v", base, 71.7+40)
+	}
+	if lift.Z >= hover.Z-1 {
+		t.Fatalf("lift %v should be well below hover %v", lift.Z, hover.Z)
+	}
+	// Carry: hover height, pulled in horizontally only.
+	if carry.Z != hover.Z || carry.X != hover.X+80 || carry.Y != hover.Y+5 {
+		t.Fatalf("carry %+v hover %+v", carry, hover)
+	}
+	if !c.TwoStage(s, bev) {
+		t.Fatal("expected two-stage")
+	}
+
+	// The stage (no HoleZ) is a single straight move, never pulled in.
+	st := s
+	st.HoleZ = 0
+	if c.LiftPoint(st, bev) != c.HoverPoint(st, bev) || c.CarryPoint(st, bev) != c.HoverPoint(st, bev) || c.TwoStage(st, bev) {
+		t.Fatal("stage should be single-stage")
+	}
+
+	// Lift never goes past the hover, and at least the approach clearance.
+	low := s
+	low.HoleZ = s.Base.Z - 500
+	if d := c.LiftPoint(low, bev).Z - grip.Z; math.Abs(d-c.ApproachClearance()) > 1e-6 {
+		t.Fatalf("lift above grip %v, want approach %v", d, c.ApproachClearance())
+	}
+	high := s
+	high.HoleZ = s.ClearZ + 100
+	if c.LiftPoint(high, bev) != c.HoverPoint(high, bev) {
+		t.Fatal("lift capped at hover")
+	}
+}
+
+func TestHoleSpotSetsHoleZ(t *testing.T) {
+	c := testConfig()
+	obs := TileObservation{TagID: 0, Pos: Point{-390, -80, 71.7}, R: flatTag}
+	s, err := c.HoleSpot(obs, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.HoleZ != 71.7 {
+		t.Fatalf("HoleZ %v", s.HoleZ)
+	}
+}

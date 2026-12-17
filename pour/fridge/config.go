@@ -126,6 +126,12 @@ type Config struct {
 	// surface) the bottle's base is lifted. Default 20.
 	CarryClearanceMm float64 `json:"carry_clearance_mm,omitempty"`
 
+	// CarryPullInMm shifts the full-height carry point above a fridge hole
+	// horizontally (Z is ignored), normally toward the arm, so far holes do
+	// not need the arm at full reach and full height at once. The bottle
+	// gets there from just above the cover with a planned move.
+	CarryPullInMm Point `json:"carry_pull_in_mm,omitempty"`
+
 	// PlaceDropMm is how far above resting height the bottle is released.
 	PlaceDropMm float64 `json:"place_drop_mm,omitempty"`
 
@@ -464,6 +470,12 @@ type Spot struct {
 	// ClearZ is the world Z a bottle's base must rise above to leave this
 	// spot: the cover or fridge walls for a hole, the surface for the stage.
 	ClearZ float64
+	// HoleZ, for a fridge hole, is the world Z of the cover top: a bottle
+	// whose base is above it is out of its hole. Picks and places then rise
+	// only that far along the bottle axis, and reach the full carry height
+	// (ClearZ) with a planned move that can also pull in toward the arm, so
+	// far holes stay in reach. 0 means one straight move all the way up.
+	HoleZ float64
 	// Axis is the up direction of a bottle standing here (unit vector):
 	// straight up at the stage, tilted with the floor in the fridge. The
 	// gripper points down it and moves along it to pick and place.
@@ -518,6 +530,44 @@ func (c *Config) HoverPoint(s Spot, bev Beverage) Point {
 		d = need
 	}
 	return g.add(ax.scale(d))
+}
+
+// LiftPoint is the gripper position, along the bottle axis above s, at which
+// a gripped bottle's base clears the hole (the cover top plus the carry
+// clearance), and at least the approach clearance above the grip. Without
+// a HoleZ (the stage) it is the HoverPoint.
+func (c *Config) LiftPoint(s Spot, bev Beverage) Point {
+	hover := c.HoverPoint(s, bev)
+	if s.HoleZ == 0 {
+		return hover
+	}
+	g := c.GripPoint(s, bev)
+	ax := s.axis()
+	d := c.ApproachClearance()
+	minBase := s.HoleZ + orDefault(c.CarryClearanceMm, defaultCarryClearanceMm)
+	if need := (minBase - s.Base.Z) / ax.Z; d < need {
+		d = need
+	}
+	if full := hover.sub(g).norm(); d >= full {
+		return hover
+	}
+	return g.add(ax.scale(d))
+}
+
+// CarryPoint is where a bottle leaving or arriving at s is held at full
+// carry height: the HoverPoint, shifted by CarryPullInMm for fridge holes.
+func (c *Config) CarryPoint(s Spot, bev Beverage) Point {
+	h := c.HoverPoint(s, bev)
+	if s.HoleZ == 0 {
+		return h
+	}
+	return h.add(Point{X: c.CarryPullInMm.X, Y: c.CarryPullInMm.Y})
+}
+
+// TwoStage reports whether s is left and reached through a LiftPoint
+// distinct from its CarryPoint.
+func (c *Config) TwoStage(s Spot, bev Beverage) bool {
+	return c.LiftPoint(s, bev).sub(c.CarryPoint(s, bev)).norm() > 0.5
 }
 
 // Beverage is a resolved drink option.
@@ -715,6 +765,7 @@ func (c *Config) HoleSpot(obs TileObservation, hole int) (Spot, error) {
 		Base:         base,
 		GripThetaDeg: c.GripThetaDeg,
 		ClearZ:       clear,
+		HoleZ:        obs.Pos.Z,
 		Axis:         ax,
 	}, nil
 }

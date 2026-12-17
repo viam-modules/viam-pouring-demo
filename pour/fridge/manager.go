@@ -29,7 +29,7 @@ type Robot interface {
 	// Carry moves the gripped bottle to the approach height above to.
 	Carry(ctx context.Context, to Spot, bev Beverage, others []Occupied) error
 	// Release lowers the bottle into to, opens and backs off upward.
-	Release(ctx context.Context, to Spot, bev Beverage) error
+	Release(ctx context.Context, to Spot, bev Beverage, others []Occupied) error
 	// ObserveTag moves the arm to the tile's observe pose and reads its
 	// tag's pose in the world frame several times (Config.TagSampleCount).
 	// It returns the samples in which the tag was seen; the manager checks
@@ -540,7 +540,7 @@ func (m *Manager) finishMove(ctx context.Context, r Robot, to *Spot) error {
 		}
 	}
 
-	if err := r.Release(ctx, toSpot, bev); err != nil {
+	if err := r.Release(ctx, toSpot, bev, m.others(s, t.To)); err != nil {
 		holding, herr := r.IsHolding(ctx)
 		if herr != nil || holding {
 			return m.fault(fmt.Sprintf("releasing %q at %q failed: %v", t.Beverage, t.To, err))
