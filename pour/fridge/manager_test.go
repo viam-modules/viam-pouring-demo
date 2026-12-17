@@ -1024,3 +1024,134 @@ func TestSceneHasStopperHolder(t *testing.T) {
 }
 
 func ptrR(r [3][3]float64) *[3][3]float64 { return &r }
+
+func TestAdminStageFromSpecificHole(t *testing.T) {
+	m, _ := newTestManager(t, testConfig(), filepath.Join(t.TempDir(), "s.json"))
+	r := &fakeRobot{}
+	before := m.Snapshot()
+	staged := before.Staged()
+	// Pick a filled hole.
+	from := ""
+	for _, n := range testConfig().SlotNames() {
+		if before.Locations[n] != "" {
+			from = n
+			break
+		}
+	}
+	want := before.Locations[from]
+	if err := m.AdminStageFrom(from); err != nil {
+		t.Fatal(err)
+	}
+	if !m.NeedsWork() {
+		t.Fatal("admin move should be pending")
+	}
+	if err := m.AdminStageFrom(from); err == nil {
+		t.Fatal("a second request while one is pending should fail")
+	}
+	if _, err := m.Step(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	s := m.Snapshot()
+	if s.Staged() != want || s.Locations[from] != "" || s.AdminMove != nil || s.StagedFrom != from {
+		t.Fatalf("%+v", s)
+	}
+	// The previously staged bottle went back first.
+	if staged != "" && indexPrefix(r.calls, "pick stage") > indexPrefix(r.calls, "pick "+from) {
+		t.Fatalf("unstage must come first: %v", r.calls)
+	}
+}
+
+func TestAdminStoreIntoEmptyHole(t *testing.T) {
+	m, _ := newTestManager(t, testConfig(), filepath.Join(t.TempDir(), "s.json"))
+	r := &fakeRobot{}
+	s := m.Snapshot()
+	staged := s.Staged()
+	empty := ""
+	full := ""
+	for _, n := range testConfig().SlotNames() {
+		if s.Locations[n] == "" && empty == "" {
+			empty = n
+		}
+		if s.Locations[n] != "" && full == "" {
+			full = n
+		}
+	}
+	if err := m.AdminStore(full); err == nil {
+		t.Fatal("storing into a full hole should fail")
+	}
+	if err := m.AdminStore(empty); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Step(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	s = m.Snapshot()
+	if s.Locations[empty] != staged || s.Staged() != "" || s.AdminMove != nil {
+		t.Fatalf("%+v", s)
+	}
+	if err := m.AdminStore(empty); err == nil {
+		t.Fatal("nothing staged now")
+	}
+}
+
+func TestSetBeverageEditsAndAdds(t *testing.T) {
+	m, _ := newTestManager(t, testConfig(), filepath.Join(t.TempDir(), "s.json"))
+	if err := m.SetBeverage(BeverageConfig{ID: "white", Name: "White", BottleHeightMm: 333}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := m.Beverage("white"); b.BottleHeightMm != 333 {
+		t.Fatalf("%+v", b)
+	}
+	if err := m.SetBeverage(BeverageConfig{ID: "rose", Name: "New Rose", Kind: "rose", BottleHeightMm: 310}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetBeverage(BeverageConfig{ID: "bad", BottleHeightMm: 50}); err == nil {
+		t.Fatal("height out of range")
+	}
+	if err := m.SetBeverage(BeverageConfig{ID: " "}); err == nil {
+		t.Fatal("id required")
+	}
+	// The new wine can be placed and selected like any other.
+	if err := m.SetLocation(Stage, "rose"); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, b := range m.Status()["beverages"].([]interface{}) {
+		if b.(map[string]interface{})["id"] == "rose" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("new wine missing from status")
+	}
+	// Edits survive a restart.
+	m2, _ := newTestManager(t, testConfig(), m.store.Path)
+	if b, ok := m2.Beverage("rose"); !ok || b.BottleHeightMm != 310 {
+		t.Fatalf("%+v %v", b, ok)
+	}
+}
+
+func TestAdminStatusGrid(t *testing.T) {
+	c := testConfig()
+	two := 2
+	c.Tiles[0].GridIndex = &two
+	m, _ := newTestManager(t, c, filepath.Join(t.TempDir(), "s.json"))
+	st := m.AdminStatus()
+	pos := map[string][2]int{}
+	for _, x := range st["slots"].([]interface{}) {
+		sl := x.(map[string]interface{})
+		pos[sl["name"].(string)] = [2]int{sl["row"].(int), sl["col"].(int)}
+	}
+	want := map[string][2]int{"T0-1": {1, 5}, "T0-2": {1, 4}, "T0-3": {0, 5}, "T0-4": {0, 4}}
+	for k, v := range want {
+		if pos[k] != v {
+			t.Fatalf("%s at %v, want %v (all %v)", k, pos[k], v, pos)
+		}
+	}
+	bad := testConfig()
+	nine := 9
+	bad.Tiles[0].GridIndex = &nine
+	if bad.Validate(300) == nil {
+		t.Fatal("grid_index range")
+	}
+}

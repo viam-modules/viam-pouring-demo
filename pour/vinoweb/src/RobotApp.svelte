@@ -7,9 +7,8 @@
   import Status from "./lib/status.svelte";
   import BeverageMenu from "./lib/BeverageMenu.svelte";
   import type { FridgeStatus } from "./lib/types.js";
-  import { parseVisionCupObjects } from "./lib/parseVisionCups.js";
+  import AdminTray from "./lib/AdminTray.svelte";
 
-  const CUP_VISION_SERVICE = "cup-detection";
 
   type StatusKey =
     | "standby"
@@ -25,7 +24,7 @@
     | "recovering";
   let status: StatusKey = $state("standby") as StatusKey;
 
-  let objectCount = $state(0);
+  let adminOpen = $state(false);
 
   const statusMessages: Record<StatusKey, string> = {
     standby: "Ready to pour!",
@@ -43,6 +42,12 @@
 
   // Present only when the cart has a fridge configured.
   let fridge: FridgeStatus | null = $state(null);
+
+  // Raw cart DoCommand for the admin tray.
+  async function cartCommand(cmd: Record<string, unknown>): Promise<any> {
+    if (!cartClient) throw new Error("not connected");
+    return (await cartClient.doCommand(Struct.fromJson(cmd as any))) as any;
+  }
 
   async function selectBeverage(id: string) {
     if (!cartClient) throw new Error("not connected");
@@ -110,15 +115,8 @@
 
   const robotClientStore = useRobotClient(() => "xxx");
   let cartClient: GenericServiceClient | null = null;
-  let cupVisionClient: VisionClient | null = null;
   let pollingHandle: ReturnType<typeof setInterval> | null = null;
   let pollingInterval = 250;
-  let cupDetailLastFetch = 0;
-  // Must be slower than a cold dual merge. Faster polling without an in-flight
-  // guard stacks GetObjectPointClouds until the robot hits the 100 concurrent
-  // request limit and starves Touch/FindCups.
-  const cupDetailRefreshMs = 2000;
-  let cupDetailInFlight = false;
 
 
   // -- Vision (sam3 segmenters for still-image standby view) ---
@@ -197,7 +195,6 @@
     const robotClient = robotClientStore.current;
     if (robotClient && !pollingHandle) {
       if (!cartClient) cartClient = new GenericServiceClient(robotClient, "cart");
-      if (!cupVisionClient) cupVisionClient = new VisionClient(robotClient, CUP_VISION_SERVICE);
       for (let i = 0; i < visionServiceNames.length; i++) {
         if (!visionClients[i]) {
           visionClients[i] = new VisionClient(
@@ -228,24 +225,6 @@
             fridge = r.fridge && typeof r.fridge === "object" ? (r.fridge as FridgeStatus) : null;
           }
         } catch (_) {}
-
-        // Pause heavy PCD polling while Touch/demo owns the merge camera.
-        if (
-          showStillImages(status) &&
-          !cupDetailInFlight &&
-          Date.now() - cupDetailLastFetch >= cupDetailRefreshMs
-        ) {
-          cupDetailInFlight = true;
-          cupDetailLastFetch = Date.now();
-          try {
-            const objects = await cupVisionClient!.getObjectPointClouds("");
-            const parsed = parseVisionCupObjects(objects);
-            objectCount = parsed.summary.objectCount;
-          } catch (_) {
-          } finally {
-            cupDetailInFlight = false;
-          }
-        }
 
       }, pollingInterval);
     }
@@ -290,7 +269,11 @@
     rightStillImageUrl={stillImageUrls[1]}
   >
     {#snippet statusBar()}
-      <Status message={statusMessages[status]} {objectCount} />
+      <Status
+        message={statusMessages[status]}
+        {status}
+        onAdmin={fridge ? () => (adminOpen = true) : undefined}
+      />
     {/snippet}
     {#snippet menu()}
       {#if fridge}
@@ -299,6 +282,10 @@
     {/snippet}
   </MainContent>
 </div>
+
+{#if adminOpen}
+  <AdminTray command={cartCommand} onClose={() => (adminOpen = false)} />
+{/if}
 
 <style>
   .app-container {

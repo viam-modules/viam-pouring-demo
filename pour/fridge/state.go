@@ -37,6 +37,12 @@ type Transit struct {
 	PlaceThetaDeg *float64 `json:"place_theta_deg,omitempty"`
 }
 
+// AdminMove is one bottle move asked for from the admin page.
+type AdminMove struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
 // State is what is persisted to disk.
 type State struct {
 	Version int `json:"version"`
@@ -68,6 +74,14 @@ type State struct {
 	// for pouring); it goes back on before the bottle leaves the stage.
 	StopperOff bool `json:"stopper_off,omitempty"`
 
+	// AdminMove is an operator's request (admin page) to move one bottle:
+	// from a hole to the stage, or from the stage to an empty hole.
+	AdminMove *AdminMove `json:"admin_move,omitempty"`
+
+	// Beverages are wines added or edited from the admin page, by id. They
+	// override a configured beverage with the same id.
+	Beverages map[string]BeverageConfig `json:"beverages,omitempty"`
+
 	// Fault stops all automatic moves until an operator clears it.
 	Fault string `json:"fault,omitempty"`
 
@@ -91,6 +105,16 @@ func (s *State) clone() *State {
 	if s.Transit != nil {
 		t := *s.Transit
 		c.Transit = &t
+	}
+	if s.AdminMove != nil {
+		a := *s.AdminMove
+		c.AdminMove = &a
+	}
+	if s.Beverages != nil {
+		c.Beverages = make(map[string]BeverageConfig, len(s.Beverages))
+		for k, v := range s.Beverages {
+			c.Beverages[k] = v
+		}
 	}
 	if s.Tiles != nil {
 		c.Tiles = make(map[string]TileObservation, len(s.Tiles))

@@ -169,8 +169,46 @@ func (m *Manager) StagedBeverage() (Beverage, bool) {
 	return m.bev(s.Staged()), true
 }
 
+// lookup resolves a beverage id: admin-page edits first, then config.
+func (m *Manager) lookup(s *State, id string) (Beverage, bool) {
+	if b, ok := s.Beverages[id]; ok {
+		return resolveBeverage(b, m.defaultHeight), true
+	}
+	return m.cfg.beverage(id, m.defaultHeight)
+}
+
+// Beverage resolves a beverage id, admin-page edits included.
+func (m *Manager) Beverage(id string) (Beverage, bool) {
+	return m.lookup(m.Snapshot(), id)
+}
+
+// beverageList is every known beverage: configured ones in config order
+// (with any admin edits), then wines added from the admin page by id.
+func (m *Manager) beverageList(s *State) []BeverageConfig {
+	out := []BeverageConfig{}
+	seen := map[string]bool{}
+	for _, b := range m.cfg.Beverages {
+		if e, ok := s.Beverages[b.ID]; ok {
+			b = e
+		}
+		seen[b.ID] = true
+		out = append(out, b)
+	}
+	extra := []string{}
+	for id := range s.Beverages {
+		if !seen[id] {
+			extra = append(extra, id)
+		}
+	}
+	sort.Strings(extra)
+	for _, id := range extra {
+		out = append(out, s.Beverages[id])
+	}
+	return out
+}
+
 func (m *Manager) bev(id string) Beverage {
-	if b, ok := m.cfg.beverage(id, m.defaultHeight); ok {
+	if b, ok := m.lookup(m.Snapshot(), id); ok {
 		return b
 	}
 	// A bottle the config no longer lists: still physically there.
@@ -188,7 +226,7 @@ func (m *Manager) available(s *State, id string) bool {
 
 // Select records a guest's choice. The swap happens on the next Step.
 func (m *Manager) Select(id string) error {
-	if _, ok := m.cfg.beverage(id, m.defaultHeight); !ok {
+	if _, ok := m.Beverage(id); !ok {
 		return fmt.Errorf("unknown beverage %q", id)
 	}
 	err := m.commit(func(s *State) error {
@@ -232,6 +270,9 @@ func (m *Manager) NeedsWork() bool {
 		return false
 	}
 	if s.Transit != nil {
+		return true
+	}
+	if s.AdminMove != nil {
 		return true
 	}
 	if s.Desired != "" && s.Desired != s.Staged() {
@@ -285,6 +326,13 @@ func (m *Manager) Step(ctx context.Context, r Robot) (bool, error) {
 		s = m.Snapshot()
 	}
 
+	if s.AdminMove != nil {
+		moved = true
+		err := m.adminMove(ctx, r, *s.AdminMove)
+		_ = m.commit(func(s *State) error { s.AdminMove = nil; return nil })
+		return moved, err
+	}
+
 	if s.Desired != "" && s.Desired != s.Staged() {
 		moved = true
 		err := m.stage(ctx, r, s.Desired)
@@ -334,7 +382,7 @@ func (m *Manager) EnsureStaged(ctx context.Context, r Robot) error {
 	if s.LastServed != "" && m.available(s, s.LastServed) {
 		want = s.LastServed
 	} else {
-		for _, b := range m.cfg.Beverages {
+		for _, b := range m.beverageList(s) {
 			if m.available(s, b.ID) {
 				want = b.ID
 				break
@@ -675,6 +723,183 @@ func (m *Manager) recork(ctx context.Context, r Robot, id string) error {
 	return m.commit(func(s *State) error { s.StopperOff = false; return nil })
 }
 
+// AdminStageFrom asks for the bottle in hole name to be brought to the
+// stage (the staged bottle, if any, goes back to the fridge first).
+func (m *Manager) AdminStageFrom(name string) error {
+	if !m.cfg.isSlot(name) {
+		return fmt.Errorf("%q is not a usable hole", name)
+	}
+	err := m.commit(func(s *State) error {
+		if s.Fault != "" {
+			return fmt.Errorf("fridge needs attention: %s", s.Fault)
+		}
+		if s.AdminMove != nil || s.Transit != nil {
+			return fmt.Errorf("a move is already in progress")
+		}
+		if s.Locations[name] == "" {
+			return fmt.Errorf("%q is empty", name)
+		}
+		s.AdminMove = &AdminMove{From: name, To: Stage}
+		s.Desired = ""
+		s.ReturnRequested = false
+		return nil
+	})
+	if err == nil {
+		m.poke()
+	}
+	return err
+}
+
+// AdminStore asks for the staged bottle to be put into the empty hole name.
+func (m *Manager) AdminStore(name string) error {
+	if !m.cfg.isSlot(name) {
+		return fmt.Errorf("%q is not a usable hole", name)
+	}
+	err := m.commit(func(s *State) error {
+		if s.Fault != "" {
+			return fmt.Errorf("fridge needs attention: %s", s.Fault)
+		}
+		if s.AdminMove != nil || s.Transit != nil {
+			return fmt.Errorf("a move is already in progress")
+		}
+		if s.Staged() == "" {
+			return fmt.Errorf("nothing on the staging area")
+		}
+		if s.Locations[name] != "" {
+			return fmt.Errorf("%q already holds %q", name, s.Locations[name])
+		}
+		s.AdminMove = &AdminMove{From: Stage, To: name}
+		s.Desired = ""
+		s.ReturnRequested = false
+		return nil
+	})
+	if err == nil {
+		m.poke()
+	}
+	return err
+}
+
+func (m *Manager) adminMove(ctx context.Context, r Robot, a AdminMove) error {
+	s := m.Snapshot()
+	switch {
+	case a.To == Stage:
+		id := s.Locations[a.From]
+		if id == "" {
+			return fmt.Errorf("%q is empty", a.From)
+		}
+		m.logger.Infof("fridge: admin: bringing %q from %q to the stage", id, a.From)
+		if s.Staged() != "" {
+			m.setAction("returning")
+			if err := m.unstage(ctx, r); err != nil {
+				return err
+			}
+		}
+		m.setAction("staging")
+		if err := m.move(ctx, r, a.From, Stage); err != nil {
+			return err
+		}
+		return m.commit(func(s *State) error {
+			s.StagedFrom = a.From
+			s.StagedSince = m.now()
+			return nil
+		})
+	case a.From == Stage:
+		if s.Staged() == "" {
+			return fmt.Errorf("nothing on the staging area")
+		}
+		m.logger.Infof("fridge: admin: storing %q in %q", s.Staged(), a.To)
+		m.setAction("returning")
+		if err := m.move(ctx, r, Stage, a.To); err != nil {
+			return err
+		}
+		return m.commit(func(s *State) error {
+			s.StagedFrom = ""
+			s.StagedSince = time.Time{}
+			return nil
+		})
+	}
+	return fmt.Errorf("unsupported move %q -> %q", a.From, a.To)
+}
+
+// SetBeverage adds a wine or edits one (admin page). It is saved with the
+// fridge state and overrides a configured beverage with the same id.
+func (m *Manager) SetBeverage(b BeverageConfig) error {
+	b.ID = strings.TrimSpace(b.ID)
+	b.Name = strings.TrimSpace(b.Name)
+	if b.ID == "" {
+		return fmt.Errorf("a beverage needs an id")
+	}
+	if b.BottleHeightMm != 0 && (b.BottleHeightMm < 150 || b.BottleHeightMm > 450) {
+		return fmt.Errorf("bottle height must be 150-450 mm")
+	}
+	return m.commit(func(s *State) error {
+		if s.Beverages == nil {
+			s.Beverages = map[string]BeverageConfig{}
+		}
+		s.Beverages[b.ID] = b
+		return nil
+	})
+}
+
+// AdminStatus is what the admin page shows: every position of the 2 x 10
+// grid (tiles in grid order; holes 1-2 nearest the cart), the stage, and
+// every known beverage with its size.
+func (m *Manager) AdminStatus() map[string]interface{} {
+	m.mu.Lock()
+	s := m.state.clone()
+	action := m.action
+	m.mu.Unlock()
+
+	slots := []interface{}{}
+	for i, t := range m.cfg.Tiles {
+		col0 := i * 2
+		if t.GridIndex != nil {
+			col0 = *t.GridIndex * 2
+		}
+		disabled := map[int]bool{}
+		for _, h := range t.DisabledHoles {
+			disabled[h] = true
+		}
+		for h := 1; h <= len(m.cfg.holeOffsets()); h++ {
+			name := HoleName(t.TagID, h)
+			// Seen from the cart: holes 1-2 are the front row (nearest the
+			// cart), and hole 1, left as the tag reads, is on the right.
+			row, col := 1, col0+1
+			if h >= 3 {
+				row = 0
+			}
+			if h%2 == 0 {
+				col = col0
+			}
+			slots = append(slots, map[string]interface{}{
+				"name": name, "tile": t.TagID, "hole": h, "row": row, "col": col,
+				"beverage": s.Locations[name], "disabled": disabled[h],
+			})
+		}
+	}
+	bevs := []interface{}{}
+	for _, b := range m.beverageList(s) {
+		rb := resolveBeverage(b, m.defaultHeight)
+		_, edited := s.Beverages[b.ID]
+		bevs = append(bevs, map[string]interface{}{
+			"id": b.ID, "name": b.Name, "kind": b.Kind,
+			"bottle_height_mm": rb.BottleHeightMm, "no_stopper": b.NoStopper, "edited": edited,
+		})
+	}
+	out := map[string]interface{}{
+		"rows": 2, "cols": 10, "slots": slots, "beverages": bevs,
+		"staged": s.Staged(), "fault": s.Fault, "action": action,
+		"stopper_off": s.StopperOff, "stopper": m.cfg.Stopper != nil,
+	}
+	if s.AdminMove != nil {
+		out["admin_move"] = map[string]interface{}{"from": s.AdminMove.From, "to": s.AdminMove.To}
+	}
+	if s.Transit != nil {
+		out["transit"] = map[string]interface{}{"beverage": s.Transit.Beverage, "from": s.Transit.From, "to": s.Transit.To}
+	}
+	return out
+}
+
 // SetStopperOff records by hand whether the staged bottle's stopper is in
 // the holder.
 func (m *Manager) SetStopperOff(off bool) error {
@@ -850,7 +1075,7 @@ func (m *Manager) SetLocation(name, id string) error {
 		return fmt.Errorf("unknown location %q", name)
 	}
 	if id != "" {
-		if _, ok := m.cfg.beverage(id, m.defaultHeight); !ok {
+		if _, ok := m.Beverage(id); !ok {
 			return fmt.Errorf("unknown beverage %q", id)
 		}
 	}
@@ -924,7 +1149,7 @@ func (m *Manager) Restock(layout map[string]string) error {
 			return fmt.Errorf("%q is not a usable hole", hole)
 		}
 		if id != "" {
-			if _, ok := m.cfg.beverage(id, m.defaultHeight); !ok {
+			if _, ok := m.Beverage(id); !ok {
 				return fmt.Errorf("unknown beverage %q in %q", id, hole)
 			}
 		}
@@ -970,7 +1195,7 @@ func (m *Manager) Status() map[string]interface{} {
 		}
 	}
 	bevs := []interface{}{}
-	for _, b := range m.cfg.Beverages {
+	for _, b := range m.beverageList(s) {
 		staged := s.Staged() == b.ID
 		bevs = append(bevs, map[string]interface{}{
 			"id":        b.ID,

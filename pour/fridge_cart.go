@@ -270,7 +270,7 @@ func (vc *VinoCart) useStagedBottleHeight() {
 // a fridge command.
 func (vc *VinoCart) fridgeDoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, bool, error) {
 	isFridgeCmd := false
-	for _, k := range []string{"select-beverage", "fridge-status", "fridge-set", "fridge-clear-fault", "fridge-retry", "fridge-reset-state", "fridge-step", "fridge-restock", "fridge-observe", "fridge-hole-pose", "fridge-return", "fridge-scene", "fridge-uncork", "fridge-recork", "fridge-stopper-set"} {
+	for _, k := range []string{"select-beverage", "fridge-status", "fridge-set", "fridge-clear-fault", "fridge-retry", "fridge-reset-state", "fridge-step", "fridge-restock", "fridge-observe", "fridge-hole-pose", "fridge-return", "fridge-scene", "fridge-uncork", "fridge-recork", "fridge-stopper-set", "fridge-admin-status", "fridge-stage-from", "fridge-store", "fridge-beverage-set"} {
 		if _, ok := cmd[k]; ok {
 			isFridgeCmd = true
 		}
@@ -356,6 +356,32 @@ func (vc *VinoCart) fridgeDoCommand(ctx context.Context, cmd map[string]interfac
 		return res, true, nil
 	case cmd["fridge-return"] == true:
 		err = vc.fridge.RequestReturn()
+	case cmd["fridge-admin-status"] == true:
+		return vc.fridge.AdminStatus(), true, nil
+	case cmd["fridge-stage-from"] != nil:
+		loc, err2 := locationArg(cmd["fridge-stage-from"])
+		if err2 != nil {
+			return nil, true, err2
+		}
+		err = vc.fridge.AdminStageFrom(loc)
+	case cmd["fridge-store"] != nil:
+		loc, err2 := locationArg(cmd["fridge-store"])
+		if err2 != nil {
+			return nil, true, err2
+		}
+		err = vc.fridge.AdminStore(loc)
+	case cmd["fridge-beverage-set"] != nil:
+		args, ok := cmd["fridge-beverage-set"].(map[string]interface{})
+		if !ok {
+			return nil, true, fmt.Errorf(`fridge-beverage-set must be {"id", "name", "kind", "bottle_height_mm", "no_stopper"}`)
+		}
+		b := fridge.BeverageConfig{}
+		b.ID, _ = args["id"].(string)
+		b.Name, _ = args["name"].(string)
+		b.Kind, _ = args["kind"].(string)
+		b.BottleHeightMm, _ = args["bottle_height_mm"].(float64)
+		b.NoStopper, _ = args["no_stopper"].(bool)
+		err = vc.fridge.SetBeverage(b)
 	case cmd["fridge-uncork"] == true:
 		err = vc.withMotion(ctx, func() error {
 			ctx, done := vc.stoppable(ctx)
@@ -412,13 +438,26 @@ func tagIDArg(arg interface{}) (int, error) {
 	return int(v), nil
 }
 
+// locationArg reads {"location": "T0-3"} or a bare "T0-3".
+func locationArg(v interface{}) (string, error) {
+	switch a := v.(type) {
+	case string:
+		return a, nil
+	case map[string]interface{}:
+		if loc, ok := a["location"].(string); ok {
+			return loc, nil
+		}
+	}
+	return "", fmt.Errorf(`expected {"location": "T0-1"}`)
+}
+
 // tilePoses reports a tile look and, for each hole, the bottle base and the
 // gripper's grip and hover poses for a bottle of the given beverage (the
 // cart's bottle_height if none), so they can be checked against the real
 // holes before anything is picked.
 func (vc *VinoCart) tilePoses(obs fridge.TileObservation, spots []fridge.Spot, bevID string) map[string]interface{} {
 	bev := fridge.Beverage{ID: bevID, BottleHeightMm: vc.conf.BottleHeight}
-	if b, ok := vc.conf.Fridge.Beverage(bevID, vc.conf.BottleHeight); ok {
+	if b, ok := vc.fridge.Beverage(bevID); ok {
 		bev = b
 	}
 	pt := func(p fridge.Point) map[string]interface{} {

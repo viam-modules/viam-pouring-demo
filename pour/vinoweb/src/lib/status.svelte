@@ -4,11 +4,12 @@
   let {
     message = "SENSING...",
     status = "standby",
-    objectCount = 0,
+    onAdmin,
   }: {
     message?: string;
     status?: string;
-    objectCount?: number;
+    // Shows the Admin button (fridge admin tray) when set.
+    onAdmin?: () => void;
   } = $props();
 
   const statusTypes: Record<
@@ -66,14 +67,9 @@
         </div>
 
         <div class="right-content">
-          <div class="detection-indicators">
-            <div class="detection-item">
-              <span class="detection-label">Cups</span>
-              <span class="detection-count" class:valid={objectCount > 0} class:dimmed={objectCount === 0}>
-                {objectCount}
-              </span>
-            </div>
-          </div>
+          {#if onAdmin}
+            <button class="admin-button" onclick={onAdmin}>Admin</button>
+          {/if}
 
           {#if currentStatusType().loading}
             <div class="loading-wrapper">
@@ -144,43 +140,22 @@
     font-weight: 600;
   }
 
-  .detection-indicators {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-size: 0.85rem;
-  }
-
-  .detection-item {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 8px;
-  }
-
-  .detection-label {
-    color: #a8a8a8;
-    font-weight: 500;
-    text-transform: uppercase;
-    font-size: 0.75rem;
-    letter-spacing: 0.05em;
-  }
-
-  .detection-count {
-    display: flex;
-    align-items: center;
-    gap: 3px;
+  .admin-button {
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 0.8rem;
     font-weight: 600;
-    font-size: 0.9rem;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
     color: #c6c6c6;
+    background: #262626;
+    border: 1px solid #525252;
+    border-radius: 4px;
+    padding: 6px 14px;
+    cursor: pointer;
   }
 
-  .detection-count.valid {
-    color: #42be65;
-  }
-
-  .detection-count.dimmed {
-    color: #6f6f6f;
+  .admin-button:active {
+    background: #393939;
   }
 
   .loading-wrapper :global(.bx--inline-loading) {

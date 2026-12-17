@@ -292,6 +292,10 @@ type TileConfig struct {
 	// CorrectionMm is added to every hole of this tile (world frame, mm),
 	// for the camera calibration error measured at the observe pose.
 	CorrectionMm Point `json:"correction_mm,omitempty"`
+	// GridIndex is where this tile shows on the admin page's 2 x 10 grid,
+	// 0 (left) to 4 (right), as seen from the cart. Default: its place in
+	// the tiles list.
+	GridIndex *int `json:"grid_index,omitempty"`
 	// HeadingDeg is which way the tile should face: the world yaw (degrees,
 	// 0 = +X, 90 = +Y) of the tag's x axis (rightward as the tag reads).
 	// A reading further off than max_heading_error_deg faults instead of
@@ -499,6 +503,11 @@ func (c *Config) Validate(defaultBottleHeight float64) error {
 			if v < 0 {
 				return fmt.Errorf("fridge: stopper distances must not be negative")
 			}
+		}
+	}
+	for _, t := range c.Tiles {
+		if t.GridIndex != nil && (*t.GridIndex < 0 || *t.GridIndex > 4) {
+			return fmt.Errorf("fridge: tile %d grid_index must be 0-4", t.TagID)
 		}
 	}
 	if c.TravelSpeedSetting > 200 {
@@ -737,6 +746,10 @@ type Beverage struct {
 	BottleHeightMm float64
 	// Stopper: the bottle wears a stopper (see Config.Stopper).
 	Stopper bool
+}
+
+func resolveBeverage(b BeverageConfig, defaultHeight float64) Beverage {
+	return Beverage{ID: b.ID, Name: b.Name, Kind: b.Kind, BottleHeightMm: orDefault(b.BottleHeightMm, defaultHeight), Stopper: !b.NoStopper}
 }
 
 func (c *Config) beverage(id string, defaultHeight float64) (Beverage, bool) {
