@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"time"
 
@@ -454,7 +455,10 @@ func (fr *fridgeRobot) Uncork(ctx context.Context, bev fridge.Beverage) error {
 			return err
 		}
 	}
-	if err := fr.free(ctx, fr.stopperPose(holderAbove), nil, "stopper-to-holder"); err != nil {
+	// Across to the holder at the lift height (a short straight move, not a
+	// planned one, so the arm can't wander), then straight down into it.
+	high := fridge.Point{X: holder.X, Y: holder.Y, Z: math.Max(above.Z, holderAbove.Z)}
+	if err := fr.straight(ctx, stage, fr.stopperPose(high), "stopper-to-holder"); err != nil {
 		return err
 	}
 	if err := fr.straight(ctx, holderSpot, fr.stopperPose(holder), "stopper-into-holder"); err != nil {
@@ -495,10 +499,12 @@ func (fr *fridgeRobot) Recork(ctx context.Context, bev fridge.Beverage) error {
 		upErr := fr.straight(ctx, holderSpot, fr.stopperPose(holderAbove), "stopper-empty-retreat")
 		return errors.Join(errors.New("no stopper in the holder"), upErr)
 	}
-	if err := fr.straight(ctx, holderSpot, fr.stopperPose(holderAbove), "stopper-lift-holder"); err != nil {
+	high := fridge.Point{X: holder.X, Y: holder.Y, Z: math.Max(above.Z, holderAbove.Z)}
+	if err := fr.straight(ctx, holderSpot, fr.stopperPose(high), "stopper-lift-holder"); err != nil {
 		return err
 	}
-	if err := fr.free(ctx, fr.stopperPose(above), nil, "stopper-to-bottle"); err != nil {
+	// Straight across to above the bottle, then down.
+	if err := fr.straight(ctx, stage, fr.stopperPose(above), "stopper-to-bottle"); err != nil {
 		return err
 	}
 	// Down to just above the neck, then slowly press it in.
