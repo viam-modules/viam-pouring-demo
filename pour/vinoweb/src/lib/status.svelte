@@ -1,186 +1,123 @@
 <script lang="ts">
-  import { Tag, InlineLoading } from "carbon-components-svelte";
-
+  // Status bar: a tag box with the state, the message for the guest, and a
+  // 4px lime bar that runs while the cart is working.
   let {
-    message = "SENSING...",
+    message = "",
     status = "standby",
-    objectCount = 0,
+    error = false,
   }: {
     message?: string;
     status?: string;
+    // Show the tag in the error tone (a failed sampling attempt).
+    error?: boolean;
     objectCount?: number;
   } = $props();
 
-  const statusTypes: Record<
-    string,
-    {
-      type:
-        | "red"
-        | "magenta"
-        | "purple"
-        | "blue"
-        | "cyan"
-        | "teal"
-        | "green"
-        | "gray"
-        | "cool-gray"
-        | "warm-gray"
-        | "high-contrast"
-        | "outline";
-      icon?: string;
-      loading?: boolean;
-    }
-  > = {
-    standby: { type: "green", icon: "checkmark--filled" },
-    looking: { type: "purple", icon: "search" },
-    picking: { type: "blue", loading: true },
-    prepping: { type: "blue", loading: true },
-    pouring: { type: "teal", loading: true },
-    placing: { type: "teal", loading: true },
-    waiting: { type: "green", icon: "checkmark--filled" },
-    "manual mode": { type: "magenta", icon: "settings" },
+  // tone: "active" lime tag; "idle" grey tag; "error" red outline.
+  const tones: Record<string, { tone: "active" | "idle" | "error"; busy?: boolean }> = {
+    standby: { tone: "active" },
+    looking: { tone: "active" },
+    multiple: { tone: "error" },
+    sampling: { tone: "active", busy: true },
+    picking: { tone: "active", busy: true },
+    prepping: { tone: "active", busy: true },
+    pouring: { tone: "active", busy: true },
+    placing: { tone: "active", busy: true },
+    waiting: { tone: "active" },
+    "manual mode": { tone: "idle" },
   };
 
-  $effect(() => {
-    console.log(`Status changed to: ${status}`);
-  });
-
-  const currentStatusType = () => {
-    return statusTypes[status] || { type: "cool-gray", icon: "undefined" };
-  };
+  const current = $derived(
+    error ? { tone: "error" as const, busy: true } : (tones[status] ?? { tone: "idle" as const })
+  );
 </script>
 
-<div class="status-container">
-  <div class="status-terminal">
-    <div class="terminal-body">
-      <div class="status-display">
-        <div class="left-content">
-          <div class="tag-wrapper">
-            <Tag type={currentStatusType().type}>{status.toUpperCase()}</Tag>
-          </div>
-
-          <span class="status-message">{message}</span>
-        </div>
-
-        <div class="right-content">
-          <div class="detection-indicators">
-            <div class="detection-item">
-              <span class="detection-label">Cups</span>
-              <span class="detection-count" class:valid={objectCount > 0} class:dimmed={objectCount === 0}>
-                {objectCount}
-              </span>
-            </div>
-          </div>
-
-          {#if currentStatusType().loading}
-            <div class="loading-wrapper">
-              <InlineLoading status="active" description="" />
-            </div>
-          {/if}
-        </div>
-      </div>
-    </div>
+<div class="status">
+  <div class="row">
+    <span class="tag mono {current.tone}">{status}</span>
+    <h3 class="message">{message}</h3>
   </div>
+  <div class="bar" class:busy={current.busy} class:error={current.tone === "error"} aria-hidden="true"><span></span></div>
 </div>
 
 <style>
-  .status-container {
+  .status {
     width: 100%;
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    padding: 10px 0;
+    height: 100%;
   }
 
-  .status-terminal {
-    width: 100%;
-    background-color: #161616;
-    border-radius: 8px;
+  .row {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    gap: calc(20px * var(--scale));
+    padding: 0 var(--cell-pad);
+  }
+
+  .tag {
+    flex: none;
+    font-size: var(--mono-chrome);
+    letter-spacing: 1px;
+    padding: calc(6px * var(--scale)) calc(10px * var(--scale));
+    line-height: 1;
+  }
+  .tag.active {
+    background: var(--brand-1);
+    color: #000;
+  }
+  .tag.idle {
+    background: var(--grey-raised);
+    color: var(--text);
+  }
+  .tag.error {
+    border: 1px solid var(--status-error);
+    color: var(--status-error);
+  }
+
+  .message {
+    color: var(--text);
+    white-space: nowrap;
     overflow: hidden;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
-    border: 1px solid #393939;
+    text-overflow: ellipsis;
   }
 
-  .terminal-body {
-    padding: 16px;
-    font-family: "IBM Plex Mono", monospace;
+  /* An indeterminate lime run on the header's bottom line while the cart
+     works; no track of its own, so the row has a single 1px line. */
+  .bar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 3px;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .bar span {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 30%;
+    background: var(--brand-1);
+    transform: translateX(-100%);
+    opacity: 0;
+  }
+  .bar.busy span {
+    opacity: 1;
+    animation: run 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+  }
+  .bar.error span {
+    background: var(--status-error);
+  }
+  @keyframes run {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(340%); }
   }
 
-  .status-display {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin: 0;
-    width: 100%;
-  }
-
-  .left-content {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
-
-  .right-content {
-    display: flex;
-    align-items: center;
-    gap: 16px;
-    margin-left: auto;
-  }
-
-  .status-message {
-    font-size: 1.2rem;
-    color: #ffffff;
-    letter-spacing: 0.05em;
-  }
-
-  .tag-wrapper :global(.bx--tag) {
-    padding: 0 12px;
-    height: 24px;
-    line-height: 24px;
-    font-weight: 600;
-  }
-
-  .detection-indicators {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-size: 0.85rem;
-  }
-
-  .detection-item {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 8px;
-  }
-
-  .detection-label {
-    color: #a8a8a8;
-    font-weight: 500;
-    text-transform: uppercase;
-    font-size: 0.75rem;
-    letter-spacing: 0.05em;
-  }
-
-  .detection-count {
-    display: flex;
-    align-items: center;
-    gap: 3px;
-    font-weight: 600;
-    font-size: 0.9rem;
-    color: #c6c6c6;
-  }
-
-  .detection-count.valid {
-    color: #42be65;
-  }
-
-  .detection-count.dimmed {
-    color: #6f6f6f;
-  }
-
-  .loading-wrapper :global(.bx--inline-loading) {
-    min-height: 24px;
+  @media (prefers-reduced-motion: reduce) {
+    .bar.busy span {
+      animation: none;
+      transform: none;
+      width: 100%;
+      opacity: 0.6;
+    }
   }
 </style>

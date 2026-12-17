@@ -1,4 +1,8 @@
-import "carbon-components-svelte/css/white.css";
+// Viam brand type, bundled so the kiosk needs no font CDN.
+import "@fontsource/public-sans/400.css";
+import "@fontsource/public-sans/600.css";
+import "@fontsource/roboto-mono/400.css";
+import "@fontsource/roboto-mono/500.css";
 import "./app.css";
 import { mount } from "svelte";
 import App from "./App.svelte";

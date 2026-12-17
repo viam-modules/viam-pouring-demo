@@ -25,10 +25,10 @@
   let lastObjKey = "";
   let lastCupKey = "";
 
-  const BG_COLOR = 0x1a1a2e;
+  const BG_COLOR = 0x211f22; // --black-secondary
   const ROT_SPEED = 0.3;
   /** Purple dashed UX (matches center line family) */
-  const CUP_LINE_COLOR = 0xa855f7;
+  const CUP_LINE_COLOR = 0x8a8a8a; // muted white on --black-secondary
 
   function buildScene() {
     scene = new THREE.Scene();
@@ -159,7 +159,7 @@
     group.add(centerLine);
 
     const gridSize = Math.max(120, cupW * 2.5);
-    const gridHelper = new THREE.GridHelper(gridSize, 6, 0x505050, 0x505050);
+    const gridHelper = new THREE.GridHelper(gridSize, 6, 0x3a3a3a, 0x3a3a3a);
     const ghMat = gridHelper.material as THREE.Material | THREE.Material[];
     if (Array.isArray(ghMat)) {
       for (const m of ghMat) {
@@ -330,9 +330,8 @@
     width: 100%;
     height: 100%;
     min-height: 0;
-    border-radius: 8px;
     overflow: hidden;
-    background: #1a1a2e;
+    background: var(--black-secondary);
   }
 
   .pcd-container :global(canvas) {

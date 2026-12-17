@@ -1,18 +1,27 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
   import { useRobotClient } from "@viamrobotics/svelte-sdk";
-  import { GenericServiceClient, ArmClient, VisionClient } from "@viamrobotics/sdk";
+  import { GenericServiceClient, VisionClient } from "@viamrobotics/sdk";
   import { Struct } from "@bufbuild/protobuf";
   import MainContent from "./lib/MainContent.svelte";
   import Status from "./lib/status.svelte";
-  import type { SegmentedObject, Joint } from "./lib/types.js";
+  import SamplingOverlay from "./lib/SamplingOverlay.svelte";
+  import PourDoneOverlay from "./lib/PourDoneOverlay.svelte";
+  import PointCloud3D from "./lib/PointCloud3D.svelte";
+  import BrandPanel from "./lib/BrandPanel.svelte";
+  import type { SegmentedObject } from "./lib/types.js";
   import { parseVisionCupObjects } from "./lib/parseVisionCups.js";
 
   const CUP_VISION_SERVICE = "cup-detection";
+  // Corner webcam that watches the glass during the pour (the cart's
+  // glass_pour_cam). Hardcoded like the other camera names below.
+  const POUR_CAM = "cam-glass";
 
   type StatusKey =
     | "standby"
     | "looking"
+    | "multiple"
+    | "sampling"
     | "picking"
     | "prepping"
     | "pouring"
@@ -29,6 +38,8 @@
   const statusMessages: Record<StatusKey, string> = {
     standby: "Ready to pour!",
     looking: "Please place your glass in the indicated area",
+    multiple: "One glass at a time, please: remove the extra glass",
+    sampling: "Measuring your glass...",
     picking: "Thank you, just a moment",
     prepping: "Preparing to pour...",
     pouring: "Pouring...",
@@ -42,6 +53,8 @@
   // instead of the live camera streams.
   const demoRunningStatuses = new Set<StatusKey>([
     "looking",
+    "multiple",
+    "sampling",
     "picking",
     "prepping",
     "pouring",
@@ -49,23 +62,109 @@
   ]);
   const showStillImages = (s: StatusKey) => !demoRunningStatuses.has(s);
 
+  // -- Pickup sampling progress (full-screen view while status is "sampling") --
+  let sampleDone = $state(0);
+  let sampleTotal = $state(3);
+  // Why the last sampling attempt failed; shown on the progress view.
+  let sampleError = $state<string | null>(null);
+  let showSampling = $state(false);
+  let samplingHold: ReturnType<typeof setTimeout> | null = null;
+  // After the last sample the cart goes straight to "picking"; keep the full
+  // ring on screen this long so the 100% step is seen.
+  const SAMPLING_HOLD_MS = 900;
+
+  function applyStatus(next: StatusKey, done?: number, total?: number) {
+    if (next === "sampling") {
+      // A new pickup: drop the last glass's cloud so it can't show by mistake.
+      if (status !== "sampling") pickupCloud = null;
+      if (samplingHold) {
+        clearTimeout(samplingHold);
+        samplingHold = null;
+      }
+      if (typeof total === "number" && total > 0) sampleTotal = total;
+      if (typeof done === "number") sampleDone = done;
+      showSampling = true;
+    } else if (showSampling && !samplingHold) {
+      if (next === "picking") {
+        // Sampling found the glass: finish the ring, then return to the cameras.
+        sampleDone = sampleTotal;
+        samplingHold = setTimeout(() => {
+          showSampling = false;
+          samplingHold = null;
+        }, SAMPLING_HOLD_MS);
+      } else {
+        // No pickup point (glass gone or still moving): back to looking.
+        showSampling = false;
+      }
+    }
+    status = next;
+  }
+
+  // The pour is done and the glass is back on the table until it is taken.
+  const showPourDone = $derived(status === "waiting");
+
+  // -- Pour progress (animation over the pour camera) --
+  let pourPercent = $state<number | null>(null);
+
+  // -- Pickup cloud: every agreeing sample of the last pickup, merged --
+  let pickupCloud = $state<SegmentedObject | null>(null);
+  let pickupCloudSamples = $state(0);
+  let pickupCupHeightMm = $state(0);
+  let pickupCupWidthMm = $state(0);
+  let pickupCloudId = 0;
+  let pickupCloudInFlight = false;
+
+  const asNumbers = (v: unknown): number[] =>
+    Array.isArray(v) ? v.filter((n): n is number => typeof n === "number") : [];
+
+  async function fetchPickupCloud() {
+    if (!cartClient || pickupCloudInFlight) return;
+    pickupCloudInFlight = true;
+    try {
+      const r = (await cartClient.doCommand(Struct.fromJson({ "pickup-cloud": true }))) as any;
+      if (r && typeof r.id === "number" && r.id > 0) {
+        const x = asNumbers(r.x);
+        const y = asNumbers(r.y);
+        const z = asNumbers(r.z);
+        const n = Math.min(x.length, y.length, z.length);
+        pickupCloud =
+          n === 0
+            ? null
+            : { index: 0, totalPoints: n, points_x: x.slice(0, n), points_y: y.slice(0, n), points_z: z.slice(0, n) };
+        pickupCloudSamples = typeof r.samples === "number" ? r.samples : 0;
+        pickupCupHeightMm = typeof r.cup_height === "number" ? r.cup_height : 0;
+        pickupCupWidthMm = typeof r.cup_width === "number" ? r.cup_width : 0;
+        pickupCloudId = r.id;
+      }
+    } catch (err) {
+      console.warn("pickup-cloud failed:", err);
+    } finally {
+      pickupCloudInFlight = false;
+    }
+  }
+
+  // While the arm picks the glass up and preps the pour, the panel shows the
+  // merged pickup cloud instead of the cameras.
+  const showPickupCloud = $derived(
+    (status === "picking" || status === "prepping") && pickupCloud !== null
+  );
+
+  // Number keys preview each status locally (the next status poll overrides
+  // it). Pressing the "sampling" key again steps the progress ring.
   function handleKeydown(event: KeyboardEvent) {
     const keys = Object.keys(statusMessages) as StatusKey[];
     const keyNum = parseInt(event.key);
-    if (keyNum >= 1 && keyNum <= keys.length) status = keys[keyNum - 1];
+    if (keyNum >= 1 && keyNum <= keys.length) {
+      const next = keys[keyNum - 1];
+      const done = next === "sampling" && status === "sampling" ? (sampleDone % sampleTotal) + 1 : 1;
+      applyStatus(next, done, sampleTotal);
+    }
   }
 
   onMount(() => {
     window.addEventListener("keydown", handleKeydown);
     return () => window.removeEventListener("keydown", handleKeydown);
   });
-
-  function* jointGenerator() {
-    for (let index = 0; index < 6; index++) yield { index, position: 0 } as Joint;
-  }
-  const initialJoints = Array.from(jointGenerator()) as Joint[];
-  let leftJoints = $state([...initialJoints]);
-  let rightJoints = $state([...initialJoints]);
 
   // SAM still-image URLs for left/right camera panes
   let stillImageUrls = $state<[string | null, string | null]>([null, null]);
@@ -108,9 +207,11 @@
   // request limit and starves Touch/FindCups.
   const cupDetailRefreshMs = 2000;
   let cupDetailInFlight = false;
-
-  let leftArm: ArmClient | null = null;
-  let rightArm: ArmClient | null = null;
+  // TEMPORARY: PCD polling is off. Each GetObjectPointClouds runs the SAM3 merge
+  // on the same camera the cart samples before pickup, and the two callers
+  // taking turns made each pickup sample ~1.5-2s instead of ~0.9s. The 3D cup
+  // view stays empty while this is false. Set it back to true to re-enable.
+  const PCD_POLLING_ENABLED = false;
 
   // -- Vision (sam3 segmenters for still-image standby view) ---
   let visionClients: (VisionClient | null)[] = [null, null];
@@ -187,8 +288,6 @@
     if (!robotClientStore) return;
     const robotClient = robotClientStore.current;
     if (robotClient && !pollingHandle) {
-      if (!leftArm) leftArm = new ArmClient(robotClient, "left-arm");
-      if (!rightArm) rightArm = new ArmClient(robotClient, "right-arm");
       if (!cartClient) cartClient = new GenericServiceClient(robotClient, "cart");
       if (!cupVisionClient) cupVisionClient = new VisionClient(robotClient, CUP_VISION_SERVICE);
       for (let i = 0; i < visionServiceNames.length; i++) {
@@ -216,13 +315,26 @@
             const r = result as any;
             if ("status" in r && typeof r.status === "string") {
               const s = r.status;
-              if ((Object.keys(statusMessages) as StatusKey[]).includes(s as StatusKey)) status = s as StatusKey;
+              pourPercent = typeof r.pour_percent === "number" ? r.pour_percent : null;
+              // Any change, not just an increase: the id starts over when the module restarts.
+              if (typeof r.pickup_cloud_id === "number" && r.pickup_cloud_id > 0 && r.pickup_cloud_id !== pickupCloudId) {
+                fetchPickupCloud();
+              }
+              if ((Object.keys(statusMessages) as StatusKey[]).includes(s as StatusKey)) {
+                sampleError = s === "sampling" && typeof r.sample_error === "string" ? r.sample_error : null;
+                applyStatus(
+                  s as StatusKey,
+                  typeof r.sample === "number" ? r.sample : undefined,
+                  typeof r.samples === "number" ? r.samples : undefined
+                );
+              }
             }
           }
         } catch (_) {}
 
         // Pause heavy PCD polling while Touch/demo owns the merge camera.
         if (
+          PCD_POLLING_ENABLED &&
           showStillImages(status) &&
           !cupDetailInFlight &&
           Date.now() - cupDetailLastFetch >= cupDetailRefreshMs
@@ -242,11 +354,6 @@
             cupDetailInFlight = false;
           }
         }
-
-        if (leftArm && rightArm) {
-          try { const lj = await leftArm.getJointPositions(); leftJoints = lj.values.map((position, index) => ({ index, position })); } catch (_) {}
-          try { const rj = await rightArm.getJointPositions(); rightJoints = rj.values.map((position, index) => ({ index, position })); } catch (_) {}
-        }
       }, pollingInterval);
     }
 
@@ -258,6 +365,10 @@
       if (imagePollingHandle) {
         clearInterval(imagePollingHandle);
         imagePollingHandle = null;
+      }
+      if (samplingHold) {
+        clearTimeout(samplingHold);
+        samplingHold = null;
       }
       for (let i = 0; i < stillImageUrls.length; i++) {
         if (stillImageUrls[i]) {
@@ -282,33 +393,90 @@
 </script>
 
 <div class="app-container">
-  <aside class="sidebar"></aside>
+  <BrandPanel {status} />
   <MainContent
-    {segmentedObjects}
-    {leftJoints}
-    {rightJoints}
     {status}
+    takeover={showSampling
+      ? samplingView
+      : showPickupCloud
+        ? pickupCloudView
+        : showPourDone
+          ? pourDoneView
+          : undefined}
+    {pourPercent}
+    pourCamName={POUR_CAM}
+    showPointCloud={PCD_POLLING_ENABLED}
+    {segmentedObjects}
     {cupHeightMm}
     {cupWidthMm}
     leftStillImageUrl={stillImageUrls[0]}
     rightStillImageUrl={stillImageUrls[1]}
   >
     {#snippet statusBar()}
-      <Status message={statusMessages[status]} {objectCount} />
+      <Status
+        message={sampleError && status === "sampling" ? "Measuring again..." : statusMessages[status]}
+        {status}
+        error={!!sampleError && status === "sampling"}
+        {objectCount}
+      />
     {/snippet}
   </MainContent>
 </div>
 
+{#snippet samplingView()}
+  <SamplingOverlay done={sampleDone} total={sampleTotal} error={sampleError} />
+{/snippet}
+
+{#snippet pourDoneView()}
+  <PourDoneOverlay />
+{/snippet}
+
+{#snippet pickupCloudView()}
+  <div class="pickup-cloud">
+    <PointCloud3D
+      objects={pickupCloud ? [pickupCloud] : []}
+      cupHeightMm={pickupCupHeightMm}
+      cupWidthMm={pickupCupWidthMm}
+    />
+    <div class="pickup-cloud-caption">
+      <span class="eyebrow with-square">Your glass</span>
+      <span class="mono samples">{String(pickupCloudSamples).padStart(2, "0")} samples combined</span>
+    </div>
+  </div>
+{/snippet}
+
 <style>
+  /* Blueprint frame: one box of 1px lines inside a 40px gutter. */
   .app-container {
-    height: calc(100vh - 80px);
-    width: 100%;
-    max-width: 1920px;
-    margin: 0 auto;
+    position: fixed;
+    inset: var(--gutter);
     display: grid;
-    grid-template-columns: 34.4% 65.6%;
-    grid-template-rows: 1fr;
+    grid-template-columns: 34.4% minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    border: 1px solid var(--grey);
     overflow: hidden;
   }
-  .sidebar { color: white; padding: 40px; overflow-y: auto; }
+
+  .pickup-cloud {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--black-secondary);
+  }
+
+  .pickup-cloud-caption {
+    position: absolute;
+    top: var(--cell-pad);
+    left: var(--cell-pad);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    pointer-events: none;
+  }
+
+  .pickup-cloud-caption .samples {
+    font-size: var(--mono-chrome);
+    color: var(--text);
+  }
 </style>

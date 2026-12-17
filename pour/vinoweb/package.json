@@ -19,6 +19,8 @@
   },
   "dependencies": {
     "@bufbuild/protobuf": "^1.10.1",
+    "@fontsource/public-sans": "^5.3.1",
+    "@fontsource/roboto-mono": "^5.3.1",
     "@tanstack/svelte-query": "^5.79.0",
     "@types/three": "^0.183.1",
     "@viamrobotics/sdk": "^0.42.0",

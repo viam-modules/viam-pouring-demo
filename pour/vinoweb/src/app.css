@@ -1,19 +1,110 @@
+/*
+ * Viam brand design system tokens (brand and marketing surfaces).
+ * Dark ground, 1px grey lines, lime as the one accent, Public Sans for
+ * content and Roboto Mono for chrome and numbers. Square everything; radius
+ * only on video.
+ *
+ * The kiosk is read from a few meters away, so the type scale keeps the
+ * brand's proportions (h1 48, h2 32, h3 28, h4 20, body 16) and grows with
+ * the screen up to 1.5x at 1920px wide.
+ */
+:root {
+  --black: #151316;
+  --black-secondary: #211f22;
+  --grey: #3a3a3a;
+  --grey-raised: #303030;
+  --brand-1: #c4f400; /* lime: the one accent */
+  --brand-2: #00f400; /* atmosphere only */
+  --brand-3: #27643a; /* atmosphere only */
+  --status-error: #ff7d80;
+  --text: #ffffff;
+  --text-muted: rgba(255, 255, 255, 0.6);
+
+  --font-sans: "Public Sans", system-ui, sans-serif;
+  --font-mono: "Roboto Mono", ui-monospace, monospace;
+
+  --scale: 1;
+  --h1: calc(48px * var(--scale));
+  --h2: calc(32px * var(--scale));
+  --h3: calc(28px * var(--scale));
+  --h4: calc(20px * var(--scale));
+  --body: calc(16px * var(--scale));
+  --caption: calc(14px * var(--scale));
+  --tag-text: calc(12.8px * var(--scale));
+  --mono-chrome: calc(12px * var(--scale));
+
+  --gutter: 40px;
+  /* Both columns' header rows share this height so their lines meet. */
+  --header-h: calc(104px * var(--scale));
+  --cell-pad: calc(28px * var(--scale));
+}
+
+@media (min-width: 1440px) {
+  :root { --scale: 1.25; }
+}
+@media (min-width: 1800px) {
+  :root { --scale: 1.5; }
+}
+
 * {
   margin: 0;
   padding: 0;
   box-sizing: border-box;
 }
 
-html, body {
+html,
+body {
   height: 100%;
   overflow: hidden;
-  background-color: #000000;
-  background-image: url("assets/viam-winedemo-interface-dc-16x9-07.png");
-  background-repeat: no-repeat;
-  background-size: contain;
-  background-position: center center;
+  background: var(--black);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--body);
+  line-height: 1.4;
+  letter-spacing: -0.15px;
+  -webkit-font-smoothing: antialiased;
 }
 
-body {
-  padding: 30px;
+h1,
+h2,
+h3,
+h4 {
+  font-weight: 400;
+  line-height: 1.1;
+}
+h1 { font-size: var(--h1); letter-spacing: -0.03em; }
+h2 { font-size: var(--h2); letter-spacing: -0.02em; }
+h3 { font-size: var(--h3); letter-spacing: -0.015em; }
+h4 { font-size: var(--h4); letter-spacing: -0.01em; }
+
+/* Eyebrow: one per block, often after a 12px lime square. */
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--font-sans);
+  font-size: var(--tag-text);
+  text-transform: uppercase;
+  letter-spacing: 2px;
+  color: var(--text-muted);
+}
+.eyebrow.with-square::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  background: var(--brand-1);
+  flex: none;
+}
+
+/* Mono chrome: labels, numbers, IDs. Never headlines. */
+.mono {
+  font-family: var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 1px;
+}
+
+/* Highlighter: 1px lime rule beside a heading. */
+.highlighter {
+  border-left: 1px solid var(--brand-1);
+  padding-left: calc(20px * var(--scale));
 }
