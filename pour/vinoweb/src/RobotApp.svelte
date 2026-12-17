@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
   import { useRobotClient } from "@viamrobotics/svelte-sdk";
-  import { GenericServiceClient, ArmClient, VisionClient } from "@viamrobotics/sdk";
+  import { GenericServiceClient, VisionClient } from "@viamrobotics/sdk";
   import { Struct } from "@bufbuild/protobuf";
   import MainContent from "./lib/MainContent.svelte";
   import Status from "./lib/status.svelte";
   import BeverageMenu from "./lib/BeverageMenu.svelte";
-  import type { SegmentedObject, Joint, FridgeStatus } from "./lib/types.js";
+  import type { FridgeStatus } from "./lib/types.js";
   import { parseVisionCupObjects } from "./lib/parseVisionCups.js";
 
   const CUP_VISION_SERVICE = "cup-detection";
@@ -26,9 +26,6 @@
   let status: StatusKey = $state("standby") as StatusKey;
 
   let objectCount = $state(0);
-  let segmentedObjects: SegmentedObject[] = $state([]);
-  let cupHeightMm = $state(0);
-  let cupWidthMm = $state(0);
 
   const statusMessages: Record<StatusKey, string> = {
     standby: "Ready to pour!",
@@ -80,12 +77,6 @@
     return () => window.removeEventListener("keydown", handleKeydown);
   });
 
-  function* jointGenerator() {
-    for (let index = 0; index < 6; index++) yield { index, position: 0 } as Joint;
-  }
-  const initialJoints = Array.from(jointGenerator()) as Joint[];
-  let leftJoints = $state([...initialJoints]);
-  let rightJoints = $state([...initialJoints]);
 
   // SAM still-image URLs for left/right camera panes
   let stillImageUrls = $state<[string | null, string | null]>([null, null]);
@@ -129,8 +120,6 @@
   const cupDetailRefreshMs = 2000;
   let cupDetailInFlight = false;
 
-  let leftArm: ArmClient | null = null;
-  let rightArm: ArmClient | null = null;
 
   // -- Vision (sam3 segmenters for still-image standby view) ---
   let visionClients: (VisionClient | null)[] = [null, null];
@@ -207,8 +196,6 @@
     if (!robotClientStore) return;
     const robotClient = robotClientStore.current;
     if (robotClient && !pollingHandle) {
-      if (!leftArm) leftArm = new ArmClient(robotClient, "left-arm");
-      if (!rightArm) rightArm = new ArmClient(robotClient, "right-arm");
       if (!cartClient) cartClient = new GenericServiceClient(robotClient, "cart");
       if (!cupVisionClient) cupVisionClient = new VisionClient(robotClient, CUP_VISION_SERVICE);
       for (let i = 0; i < visionServiceNames.length; i++) {
@@ -253,21 +240,13 @@
           try {
             const objects = await cupVisionClient!.getObjectPointClouds("");
             const parsed = parseVisionCupObjects(objects);
-            cupHeightMm = parsed.summary.cupHeightMm;
-            cupWidthMm = parsed.summary.cupWidthMm;
             objectCount = parsed.summary.objectCount;
-
-            segmentedObjects = parsed.cups.length === 0 ? [] : [parsed.cups[0]];
           } catch (_) {
           } finally {
             cupDetailInFlight = false;
           }
         }
 
-        if (leftArm && rightArm) {
-          try { const lj = await leftArm.getJointPositions(); leftJoints = lj.values.map((position, index) => ({ index, position })); } catch (_) {}
-          try { const rj = await rightArm.getJointPositions(); rightJoints = rj.values.map((position, index) => ({ index, position })); } catch (_) {}
-        }
       }, pollingInterval);
     }
 
@@ -303,23 +282,20 @@
 </script>
 
 <div class="app-container">
-  <aside class="sidebar">
-    {#if fridge}
-      <BeverageMenu {fridge} onSelect={selectBeverage} />
-    {/if}
-  </aside>
+  <!-- Left column: left clear so the background's marketing shows. -->
+  <aside class="sidebar"></aside>
   <MainContent
-    {segmentedObjects}
-    {leftJoints}
-    {rightJoints}
     {status}
-    {cupHeightMm}
-    {cupWidthMm}
     leftStillImageUrl={stillImageUrls[0]}
     rightStillImageUrl={stillImageUrls[1]}
   >
     {#snippet statusBar()}
       <Status message={statusMessages[status]} {objectCount} />
+    {/snippet}
+    {#snippet menu()}
+      {#if fridge}
+        <BeverageMenu {fridge} onSelect={selectBeverage} />
+      {/if}
     {/snippet}
   </MainContent>
 </div>
