@@ -396,7 +396,7 @@ func TestRecoverCarryingLostFaults(t *testing.T) {
 	}
 }
 
-func TestPickNothingMarksEmpty(t *testing.T) {
+func TestPickNothingInFridgeFaults(t *testing.T) {
 	m, _ := newTestManager(t, testConfig(), filepath.Join(t.TempDir(), "s.json"))
 	r := &fakeRobot{}
 	// Clear the stage so only the pick from T0-2 happens.
@@ -411,8 +411,39 @@ func TestPickNothingMarksEmpty(t *testing.T) {
 		t.Fatal("expected error")
 	}
 	s := m.Snapshot()
-	if s.Locations["T0-2"] != "" || s.Transit != nil || s.Desired != "" || s.Fault != "" {
+	// The bottle is assumed to still be in its hole, off center.
+	if s.Locations["T0-2"] != "white" || s.Transit != nil || s.Fault == "" {
 		t.Fatalf("%+v", s)
+	}
+}
+
+func TestPickNothingAtStageMarksEmpty(t *testing.T) {
+	m, _ := newTestManager(t, testConfig(), filepath.Join(t.TempDir(), "s.json"))
+	r := &fakeRobot{pickErr: fmt.Errorf("wrapped: %w", ErrNothingGrabbed)}
+	if err := m.Select("white"); err != nil { // unstages "red" first
+		t.Fatal(err)
+	}
+	if _, err := m.Step(context.Background(), r); err == nil {
+		t.Fatal("expected error")
+	}
+	s := m.Snapshot()
+	if s.Locations[Stage] != "" || s.Transit != nil || s.Fault != "" {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestPickRetryOffsets(t *testing.T) {
+	c := &Config{}
+	if got := c.PickRetryOffsets(); len(got) != 2 || got[0].X != 10 || got[1].X != -10 {
+		t.Fatalf("default %+v", got)
+	}
+	c.PickRetryOffsetMm = 6
+	if got := c.PickRetryOffsets(); got[0].X != 6 || got[1].X != -6 || got[0].Y != 0 {
+		t.Fatalf("%+v", got)
+	}
+	c.PickRetryOffsetMm = -1
+	if got := c.PickRetryOffsets(); len(got) != 0 {
+		t.Fatalf("disabled %+v", got)
 	}
 }
 

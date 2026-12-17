@@ -28,6 +28,7 @@ const (
 	defaultApproachMm        = 120
 	defaultCarryClearanceMm  = 20
 	defaultPlaceDropMm       = 3
+	defaultPickRetryMm       = 10
 	defaultBottleWidthMm     = 80
 	defaultTagSamples        = 5
 	defaultMaxTagTiltDeg     = 20
@@ -127,6 +128,11 @@ type Config struct {
 
 	// PlaceDropMm is how far above resting height the bottle is released.
 	PlaceDropMm float64 `json:"place_drop_mm,omitempty"`
+
+	// PickRetryOffsetMm: when a pick from a fridge hole closes on nothing,
+	// the pick is tried once more this far toward world +X and once toward
+	// -X. Default 10; negative disables the retries.
+	PickRetryOffsetMm float64 `json:"pick_retry_offset_mm,omitempty"`
 
 	// BottleWidthMm is the bottle diameter used for collision geometry.
 	BottleWidthMm float64 `json:"bottle_width_mm,omitempty"`
@@ -424,6 +430,16 @@ func (c *Config) ApproachClearance() float64 {
 // PlaceDrop is the release height above resting height, in mm.
 func (c *Config) PlaceDrop() float64 {
 	return orDefault(c.PlaceDropMm, defaultPlaceDropMm)
+}
+
+// PickRetryOffsets are the world-X shifts tried, in order, when a pick from
+// a fridge hole closes on nothing. Empty when retries are disabled.
+func (c *Config) PickRetryOffsets() []Point {
+	if c.PickRetryOffsetMm < 0 {
+		return nil
+	}
+	d := orDefault(c.PickRetryOffsetMm, defaultPickRetryMm)
+	return []Point{{X: d}, {X: -d}}
 }
 
 // BottleWidth is the bottle diameter, in mm.

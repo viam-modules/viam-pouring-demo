@@ -24,7 +24,7 @@ type Occupied struct {
 type Robot interface {
 	// Pick ends with the bottle gripped by the neck and lifted to the
 	// approach height above from. If the gripper closes on nothing it opens,
-	// backs off and returns ErrNothingGrabbed.
+	// backs off and returns ErrNothingGrabbed (after any retries).
 	Pick(ctx context.Context, from Spot, bev Beverage, others []Occupied) error
 	// Carry moves the gripped bottle to the approach height above to.
 	Carry(ctx context.Context, to Spot, bev Beverage, others []Occupied) error
@@ -476,13 +476,19 @@ func (m *Manager) move(ctx context.Context, r Robot, from, to string) error {
 		case holding:
 			// Got it but the lift failed; carry on as if it was lifted.
 			m.logger.Warnf("fridge: pick reported %v but gripper is holding; continuing", err)
-		case errors.Is(err, ErrNothingGrabbed):
+		case errors.Is(err, ErrNothingGrabbed) && from == Stage:
+			// The stage is open to people; the bottle may have been taken.
 			_ = m.commit(func(s *State) error {
 				s.Transit = nil
 				s.Locations[from] = ""
 				return nil
 			})
 			return fmt.Errorf("no bottle at %q (expected %q); marked it empty", from, id)
+		case errors.Is(err, ErrNothingGrabbed):
+			// Missed even after the retries. The bottle is most likely still in
+			// its hole, just off center: keep it there and stop for a person.
+			_ = m.commit(func(s *State) error { s.Transit = nil; return nil })
+			return m.fault(fmt.Sprintf("could not grab %q at %q (%v); check the bottle, then fridge-clear-fault", id, from, err))
 		default:
 			// Never got it: it is still where it was.
 			_ = m.commit(func(s *State) error { s.Transit = nil; return nil })

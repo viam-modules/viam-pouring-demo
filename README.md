@@ -127,6 +127,7 @@ While a move is unresolved, `reset` refuses to run, because it would set the bot
 | `neck_grip_from_top_mm` | Default 35. |
 | `approach_clearance_mm` | Hover height above the grip point before the straight-down move. Default 120. |
 | `place_drop_mm` | Release height above resting height. Default 3. |
+| `pick_retry_offset_mm` | When a pick from a fridge hole misses (checked with `IsHoldingSomething` after closing and again after lifting), try once this far toward world +X and once toward −X. If all three miss, the bottle is left where it was and the fridge faults. Default 10; negative disables. |
 | `bottle_width_mm` | Collision width of a bottle. Default 80. |
 | `grip_theta_deg` | Gripper rotation about vertical, in the world frame. The stage can override it. |
 | `arm`, `gripper` | Defaults: `arm_name`, `gripper_name`. |

@@ -2,7 +2,6 @@ package pour
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -146,9 +145,6 @@ func (fr *fridgeRobot) straight(ctx context.Context, spot fridge.Spot, dst *refe
 }
 
 func (fr *fridgeRobot) Pick(ctx context.Context, from fridge.Spot, bev fridge.Beverage, others []fridge.Occupied) error {
-	hover := alongAxis(fr.cfg.HoverPoint(from, bev), from.UpAxis(), from.GripThetaDeg)
-	grip := alongAxis(fr.cfg.GripPoint(from, bev), from.UpAxis(), from.GripThetaDeg)
-
 	if err := fr.vc.c.FridgeGripper.Open(ctx, nil); err != nil {
 		return err
 	}
@@ -160,22 +156,81 @@ func (fr *fridgeRobot) Pick(ctx context.Context, from fridge.Spot, bev fridge.Be
 	if err != nil {
 		return err
 	}
+	hover := alongAxis(fr.cfg.HoverPoint(from, bev), from.UpAxis(), from.GripThetaDeg)
 	if err := fr.free(ctx, hover, ws, "fridge-pick-approach-"+from.Name); err != nil {
 		return err
 	}
-	if err := fr.straight(ctx, from, grip, "fridge-pick-descend-"+from.Name); err != nil {
-		return err
+
+	// A bottle can sit off center in its hole, so a miss in the fridge is
+	// retried a little to either side. We placed the stage bottle: no retries.
+	tries := []fridge.Point{{}}
+	if from.Name != fridge.Stage {
+		tries = append(tries, fr.cfg.PickRetryOffsets()...)
 	}
+	for i, off := range tries {
+		spot := from
+		spot.Base = spot.Base.Add(off)
+		suffix := from.Name
+		if i > 0 {
+			suffix = fmt.Sprintf("%s-retry%d", from.Name, i)
+			fr.vc.logger.Infof("fridge: missed %q at %s; retrying %+.0f mm in x", bev.ID, from.Name, off.X)
+		}
+		hover := alongAxis(fr.cfg.HoverPoint(spot, bev), spot.UpAxis(), spot.GripThetaDeg)
+		grip := alongAxis(fr.cfg.GripPoint(spot, bev), spot.UpAxis(), spot.GripThetaDeg)
+		if i > 0 {
+			if err := fr.straight(ctx, spot, hover, "fridge-pick-shift-"+suffix); err != nil {
+				return err
+			}
+		}
+		if err := fr.straight(ctx, spot, grip, "fridge-pick-descend-"+suffix); err != nil {
+			return err
+		}
+		got, err := fr.grabbed(ctx)
+		if err != nil {
+			return err
+		}
+		if got {
+			if err := fr.straight(ctx, spot, hover, "fridge-pick-lift-"+suffix); err != nil {
+				return err
+			}
+			// A grip on the edge of the cap can hold on closing and slip on
+			// the way up; check again before carrying.
+			holding, err := fr.IsHolding(ctx)
+			if err != nil {
+				return err
+			}
+			if holding {
+				return nil
+			}
+			fr.vc.logger.Warnf("fridge: %q slipped out of the gripper lifting from %s", bev.ID, from.Name)
+		}
+		if err := fr.vc.c.FridgeGripper.Open(ctx, nil); err != nil {
+			return err
+		}
+		if !got {
+			if err := fr.straight(ctx, spot, hover, "fridge-pick-empty-retreat-"+suffix); err != nil {
+				return err
+			}
+		}
+	}
+	return fmt.Errorf("at %s after %d tries: %w", from.Name, len(tries), fridge.ErrNothingGrabbed)
+}
+
+// grabbed closes the gripper and confirms with IsHoldingSomething.
+func (fr *fridgeRobot) grabbed(ctx context.Context) (bool, error) {
 	got, err := fr.vc.c.FridgeGripper.Grab(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if !got {
-		openErr := fr.vc.c.FridgeGripper.Open(ctx, nil)
-		upErr := fr.straight(ctx, from, hover, "fridge-pick-empty-retreat-"+from.Name)
-		return errors.Join(fmt.Errorf("at %s: %w", from.Name, fridge.ErrNothingGrabbed), openErr, upErr)
+	holding, err := fr.IsHolding(ctx)
+	if err != nil {
+		fr.vc.logger.Warnf("fridge: IsHoldingSomething failed (%v); using Grab's answer %v", err, got)
+		return got, nil
 	}
-	return fr.straight(ctx, from, hover, "fridge-pick-lift-"+from.Name)
+	if got != holding {
+		fr.vc.logger.Warnf("fridge: Grab said %v but IsHoldingSomething says %v; using IsHoldingSomething", got, holding)
+	}
+	return holding, nil
 }
 
 func (fr *fridgeRobot) Carry(ctx context.Context, to fridge.Spot, bev fridge.Beverage, others []fridge.Occupied) error {
