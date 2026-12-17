@@ -372,6 +372,25 @@ func (fr *fridgeRobot) Release(ctx context.Context, to fridge.Spot, bev fridge.B
 	return fr.straight(ctx, to, lift, "fridge-place-retreat-"+to.Name)
 }
 
+func (fr *fridgeRobot) Raise(ctx context.Context, s fridge.Spot, bev fridge.Beverage) error {
+	cur, err := fr.vc.c.Motion.GetPose(ctx, fr.gripperName(), "world", nil, nil)
+	if err != nil {
+		return err
+	}
+	p := cur.Pose().Point()
+	target := fr.cfg.LiftPoint(s, bev)
+	if p.Z >= target.Z-2 {
+		return nil
+	}
+	ax := s.UpAxis()
+	dst := fridge.Point{X: p.X, Y: p.Y, Z: p.Z}.Add(ax.Scale((target.Z - p.Z) / ax.Z))
+	fr.vc.logger.Infof("fridge: lifting %q straight up out of %s from z %.0f to %.0f", bev.ID, s.Name, p.Z, dst.Z)
+	// Straight up from where the gripper is, keeping its orientation.
+	pose := referenceframe.NewPoseInFrame("world", spatialmath.NewPose(
+		r3.Vector{X: dst.X, Y: dst.Y, Z: dst.Z}, cur.Pose().Orientation()))
+	return fr.straight(ctx, s, pose, "fridge-raise-"+s.Name)
+}
+
 func (fr *fridgeRobot) IsHolding(ctx context.Context) (bool, error) {
 	s, err := fr.vc.c.FridgeGripper.IsHoldingSomething(ctx, nil)
 	if err != nil {

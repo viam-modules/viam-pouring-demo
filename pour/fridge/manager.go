@@ -38,6 +38,11 @@ type Robot interface {
 	ObserveTag(ctx context.Context, tile TileConfig) ([]TagSample, error)
 	// IsHolding reports whether the gripper is holding something.
 	IsHolding(ctx context.Context) (bool, error)
+	// Raise moves the gripper, holding a bottle, straight up along s's
+	// bottle axis from wherever it is until it is at least at s's lift
+	// height, so the bottle is out of its hole (or off the stage) before a
+	// planned move. It does nothing if the gripper is already that high.
+	Raise(ctx context.Context, s Spot, bev Beverage) error
 	// Finish runs after a session of moves, e.g. to park the arm.
 	Finish(ctx context.Context) error
 }
@@ -475,8 +480,12 @@ func (m *Manager) move(ctx context.Context, r Robot, from, to string) error {
 		case herr != nil:
 			return m.fault(fmt.Sprintf("pick of %q at %q failed (%v) and gripper state is unknown (%v)", id, from, err, herr))
 		case holding:
-			// Got it but the lift failed; carry on as if it was lifted.
-			m.logger.Warnf("fridge: pick reported %v but gripper is holding; continuing", err)
+			// Got it but the lift (or rise) didn't finish: the bottle may
+			// still be in its hole. Lift it straight out before carrying.
+			m.logger.Warnf("fridge: pick reported %v but gripper is holding; lifting it out", err)
+			if rerr := r.Raise(ctx, fromSpot, bev); rerr != nil {
+				return m.fault(fmt.Sprintf("pick of %q at %q failed (%v) with the bottle gripped, and lifting it out failed (%v)", id, from, err, rerr))
+			}
 		case errors.Is(err, ErrNothingGrabbed):
 			// Missed even after the retries. The bottle is most likely still
 			// there, just off center (or, at the stage, taken by someone):
@@ -561,6 +570,11 @@ func (m *Manager) recover(ctx context.Context, r Robot) error {
 
 	switch {
 	case holding && t.Phase == PhasePicking:
+		// The pick may have stopped anywhere between closing the gripper and
+		// the end of the lift: get the bottle straight out of its hole first.
+		if err := m.raiseAt(ctx, r, t.From, t.Beverage); err != nil {
+			return err
+		}
 		if err := m.commit(func(s *State) error {
 			s.Transit.Phase = PhaseCarrying
 			s.Locations[t.From] = ""
@@ -571,7 +585,14 @@ func (m *Manager) recover(ctx context.Context, r Robot) error {
 		return m.finishMove(ctx, r, nil)
 	case holding:
 		// Carrying or releasing: start the carry over; it re-plans from
-		// wherever the arm is.
+		// wherever the arm is. A release may have stopped with the bottle
+		// part way into its destination: lift it straight back up first.
+		// (A carry runs at full height, after the pick's lift.)
+		if t.Phase == PhaseReleasing {
+			if err := m.raiseAt(ctx, r, t.To, t.Beverage); err != nil {
+				return err
+			}
+		}
 		if err := m.commit(func(s *State) error { s.Transit.Phase = PhaseCarrying; return nil }); err != nil {
 			return err
 		}
@@ -587,6 +608,20 @@ func (m *Manager) recover(ctx context.Context, r Robot) error {
 	default:
 		return m.fault(fmt.Sprintf("%q was being carried from %q to %q and the gripper is now empty; find the bottle and use fridge-set", t.Beverage, t.From, t.To))
 	}
+}
+
+// raiseAt lifts the gripped bottle straight up out of location name, using
+// the last look at its tile (never a new look: the arm can't go and look
+// with the bottle stuck in a hole).
+func (m *Manager) raiseAt(ctx context.Context, r Robot, name, bevID string) error {
+	spot, ok := m.knownSpot(m.Snapshot(), name)
+	if !ok {
+		return m.fault(fmt.Sprintf("the gripper holds %q near %q but its position is unknown; lift it out by hand, then fridge-set and fridge-clear-fault", bevID, name))
+	}
+	if err := r.Raise(ctx, spot, m.bev(bevID)); err != nil {
+		return m.fault(fmt.Sprintf("lifting %q out at %q failed: %v; the bottle is in the gripper", bevID, name, err))
+	}
+	return nil
 }
 
 // Halt faults the fridge with reason, unless it is already faulted, so no

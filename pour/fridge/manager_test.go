@@ -25,6 +25,7 @@ type fakeRobot struct {
 	finishes   int
 	observes   int
 	observeErr error
+	raiseErr   error
 }
 
 func (r *fakeRobot) Pick(ctx context.Context, from Spot, bev Beverage, others []Occupied) error {
@@ -50,6 +51,11 @@ func (r *fakeRobot) Release(ctx context.Context, to Spot, bev Beverage, others [
 	r.calls = append(r.calls, "release "+to.Name)
 	r.holding = false
 	return nil
+}
+
+func (r *fakeRobot) Raise(ctx context.Context, s Spot, bev Beverage) error {
+	r.calls = append(r.calls, "raise:"+s.Name)
+	return r.raiseErr
 }
 
 func (r *fakeRobot) IsHolding(ctx context.Context) (bool, error) { return r.holding, nil }
@@ -332,15 +338,31 @@ func TestRecoverPickingHolding(t *testing.T) {
 	writeState(t, path, func(s *State) {
 		s.Locations[Stage] = ""
 		s.Transit = &Transit{Beverage: "white", From: "T0-2", To: Stage, Phase: PhasePicking}
+		s.Tiles = map[string]TileObservation{"0": {TagID: 0, Pos: Point{-300, 250, 165.1}, R: flatTag, Samples: 5}}
 	})
 	m, _ := newTestManager(t, testConfig(), path)
 	r := &fakeRobot{holding: true}
 	if _, err := m.Step(context.Background(), r); err != nil {
 		t.Fatal(err)
 	}
-	expect(t, r.calls, "carry stage", "release stage")
+	expect(t, r.calls, "raise:T0-2", "carry stage", "release stage")
 	if s := m.Snapshot(); s.Locations["T0-2"] != "" || s.Staged() != "white" {
 		t.Fatalf("%+v", s)
+	}
+}
+
+func TestRecoverPickingHoldingUnknownTileFaults(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.json")
+	writeState(t, path, func(s *State) {
+		s.Locations[Stage] = ""
+		s.Transit = &Transit{Beverage: "white", From: "T0-2", To: Stage, Phase: PhasePicking}
+	})
+	m, _ := newTestManager(t, testConfig(), path)
+	r := &fakeRobot{holding: true}
+	_, _ = m.Step(context.Background(), r)
+	// No known position to lift along: never carry blind out of a hole.
+	if s := m.Snapshot(); s.Fault == "" || s.Transit == nil || len(r.calls) != 0 {
+		t.Fatalf("%+v %v", s, r.calls)
 	}
 }
 
@@ -694,5 +716,115 @@ func TestHaltFaultsAndBlocksWork(t *testing.T) {
 	_ = m2.Halt("stopped")
 	if f := m2.Snapshot().Fault; f != "stopped (pick failed: context canceled)" {
 		t.Fatal("halt twice:", f)
+	}
+}
+
+func TestRecoverHoldingInHoleLiftsBeforeCarry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.json")
+	m, _ := newTestManager(t, testConfig(), path)
+	r := &fakeRobot{}
+	// Clear the stage, then look at the tile so its position is known.
+	if err := m.SetLocation(Stage, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Select("white"); err != nil {
+		t.Fatal(err)
+	}
+	// Stopped right after the grab: holding, phase picking.
+	r.pickErr = errors.New("context canceled")
+	r.holding = true
+	_, _ = m.Step(context.Background(), r)
+	// The pick path lifts the bottle out before carrying.
+	if i, j := index(r.calls, "raise:T0-2"), indexPrefix(r.calls, "carry"); i < 0 || j < 0 || i > j {
+		t.Fatalf("raise must come before carry: %v", r.calls)
+	}
+}
+
+func TestRecoverPickingHoldingRaisesFirst(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.json")
+	m, _ := newTestManager(t, testConfig(), path)
+	r := &fakeRobot{holding: true}
+	if err := m.SetLocation(Stage, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Know the tile, then fake an interrupted pick in the saved state.
+	if _, _, err := m.Observe(context.Background(), r, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.commit(func(s *State) error {
+		s.Transit = &Transit{Beverage: "white", From: "T0-2", To: Stage, Phase: PhasePicking}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.calls = nil
+	if _, err := m.Step(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) < 2 || r.calls[0] != "raise:T0-2" || !strings.HasPrefix(r.calls[1], "carry") {
+		t.Fatalf("%v", r.calls)
+	}
+	if s := m.Snapshot(); s.Transit != nil || s.Staged() != "white" {
+		t.Fatalf("%+v", s)
+	}
+
+	// A failed raise faults with the bottle still recorded in transit.
+	if err := m.commit(func(s *State) error {
+		s.Locations[Stage] = ""
+		s.Transit = &Transit{Beverage: "white", From: "T0-2", To: Stage, Phase: PhasePicking}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.raiseErr = errors.New("no plan")
+	r.holding = true
+	r.calls = nil
+	_, _ = m.Step(context.Background(), r)
+	if s := m.Snapshot(); s.Fault == "" || s.Transit == nil {
+		t.Fatalf("%+v", s)
+	}
+	for _, c := range r.calls {
+		if strings.HasPrefix(c, "carry") {
+			t.Fatal("carried after a failed raise", r.calls)
+		}
+	}
+}
+
+func index(xs []string, want string) int {
+	for i, x := range xs {
+		if x == want {
+			return i
+		}
+	}
+	return -1
+}
+
+func indexPrefix(xs []string, p string) int {
+	for i, x := range xs {
+		if strings.HasPrefix(x, p) {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestRecoverReleasingHoldingRaisesAtDestination(t *testing.T) {
+	m, _ := newTestManager(t, testConfig(), filepath.Join(t.TempDir(), "s.json"))
+	r := &fakeRobot{holding: true}
+	if err := m.SetLocation(Stage, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.commit(func(s *State) error {
+		s.Locations["T0-2"] = ""
+		s.Transit = &Transit{Beverage: "white", From: "T0-2", To: Stage, Phase: PhaseReleasing}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Step(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) < 2 || r.calls[0] != "raise:stage" || !strings.HasPrefix(r.calls[1], "carry") {
+		t.Fatalf("%v", r.calls)
 	}
 }
