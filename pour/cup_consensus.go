@@ -13,7 +13,7 @@ import (
 // frame (segmentation edges, depth noise, a hand still in view while the glass
 // is placed), so the pickup point comes from several samples, not one.
 const (
-	defaultPickupSamples          = 3
+	defaultPickupSamples          = 5
 	defaultPickupMaxDeviationMM   = 10.0
 	defaultPickupSampleIntervalMS = 100
 

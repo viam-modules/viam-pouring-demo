@@ -84,7 +84,7 @@ type Config struct {
 	Loop bool `json:"loop"`
 
 	// PickupSamples is how many cup-camera samples are taken before a pickup
-	// (default 3). If they disagree, the same number again is taken.
+	// (default 5). If they disagree, the same number again is taken.
 	PickupSamples int `json:"pickup_samples"`
 	// PickupMaxDeviationMM is how far (XY, mm) a sample may sit from the median
 	// pickup point and still count as agreeing (default 10).

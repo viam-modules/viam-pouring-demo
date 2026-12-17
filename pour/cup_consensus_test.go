@@ -130,7 +130,7 @@ func TestMedian(t *testing.T) {
 }
 
 func TestJudgeCupSamplesThreeSampleBatches(t *testing.T) {
-	// Default batch size is 3.
+	// Three-sample batches (pickup_samples: 3).
 	stable := []cupObservation{seen(500, 100), seen(503, 101), seen(499, 98)}
 	if res := judgeCupSamples(stable, testLimits, false); res.Verdict != cupStable {
 		t.Fatalf("3 agreeing: verdict = %v, want stable (%v)", res.Verdict, res)
@@ -272,5 +272,22 @@ func TestJudgeCupSamplesMultipleGlasses(t *testing.T) {
 	}
 	if seen(1, 1).usable(testLimits) != true || two.usable(testLimits) {
 		t.Fatal("usable: a single glass is, two glasses are not")
+	}
+}
+
+func TestJudgeCupSamplesFiveSampleBatches(t *testing.T) {
+	// Default batch size is 5: one outlier means 5 more; 7 of 10 agreeing is
+	// enough, 6 of 10 is not.
+	obs := []cupObservation{seen(500, 100), seen(501, 100), seen(540, 100), seen(500, 101), seen(499, 100)}
+	if res := judgeCupSamples(obs, testLimits, false); res.Verdict != cupNeedMore {
+		t.Fatalf("outlier: verdict = %v, want need-more (%v)", res.Verdict, res)
+	}
+	seven := append(append([]cupObservation{}, obs...), seen(500, 100), seen(501, 99), seen(460, 100), seen(500, 160), seen(500, 100))
+	if res := judgeCupSamples(seven, testLimits, true); res.Verdict != cupStable || len(res.Inliers) != 7 {
+		t.Fatalf("7 of 10: verdict = %v inliers = %d, want stable 7 (%v)", res.Verdict, len(res.Inliers), res)
+	}
+	six := append(append([]cupObservation{}, obs...), seen(500, 100), seen(560, 99), seen(460, 100), seen(500, 160), seen(500, 100))
+	if res := judgeCupSamples(six, testLimits, true); res.Verdict != cupUnstable {
+		t.Fatalf("6 of 10: verdict = %v, want unstable (%v)", res.Verdict, res)
 	}
 }

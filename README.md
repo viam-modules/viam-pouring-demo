@@ -37,7 +37,7 @@ The following attributes must be specified:
 
 Before every pickup the cart samples the SAM3 merged-cup camera several times instead of trusting a single frame:
 
-1. It takes `pickup_samples` samples (default 3), `pickup_sample_interval_ms` apart (default 100).
+1. It takes `pickup_samples` samples (default 5), `pickup_sample_interval_ms` apart (default 100).
 2. If every sample sees the glass and every sample's center is within `pickup_max_deviation_mm` (default 10) of the median in X/Y, it picks up at the median.
 3. Otherwise it takes the same number of samples again, drops the samples that are more than `pickup_max_deviation_mm` from the median, and picks up at the median of the rest, as long as at least 70% of all samples agree.
 4. If half or more of the samples see no glass, there is no glass. If the samples still don't agree, it does not pick up (`cup position unstable`).
