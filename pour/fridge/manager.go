@@ -790,8 +790,13 @@ func (m *Manager) observe(ctx context.Context, r Robot, tagID int, force bool) (
 	if err != nil {
 		return TileObservation{}, err
 	}
-	m.logger.Infof("fridge: tag %d at (%.1f, %.1f, %.1f) mm, %d samples, spread %.2f mm, tilt %.1f deg",
-		tagID, obs.Pos.X, obs.Pos.Y, obs.Pos.Z, obs.Samples, obs.SpreadMm, obs.TiltDeg)
+	m.logger.Infof("fridge: tag %d at (%.1f, %.1f, %.1f) mm, heading %.1f deg, %d samples, spread %.2f mm, tilt %.1f deg",
+		tagID, obs.Pos.X, obs.Pos.Y, obs.Pos.Z, obs.HeadingDeg(), obs.Samples, obs.SpreadMm, obs.TiltDeg)
+	if err := m.cfg.CheckHeading(tile, obs); err != nil {
+		// Never use a reading from a tile that faces the wrong way: every
+		// hole would be in the wrong place.
+		return TileObservation{}, m.fault(err.Error())
+	}
 	if err := m.commit(func(s *State) error {
 		if s.Tiles == nil {
 			s.Tiles = map[string]TileObservation{}
@@ -999,9 +1004,10 @@ func (m *Manager) Status() map[string]interface{} {
 		tiles := map[string]interface{}{}
 		for k, o := range s.Tiles {
 			tiles[k] = map[string]interface{}{
-				"age_sec":   m.now().Sub(o.Time).Seconds(),
-				"spread_mm": o.SpreadMm,
-				"tilt_deg":  o.TiltDeg,
+				"heading_deg": o.HeadingDeg(),
+				"age_sec":     m.now().Sub(o.Time).Seconds(),
+				"spread_mm":   o.SpreadMm,
+				"tilt_deg":    o.TiltDeg,
 			}
 		}
 		out["tiles"] = tiles

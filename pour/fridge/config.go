@@ -170,6 +170,10 @@ type Config struct {
 	// back before a bottle leaves the stage.
 	Stopper *StopperConfig `json:"stopper,omitempty"`
 
+	// MaxHeadingErrorDeg is how far a tile's tag may read from its
+	// heading_deg. Default 30.
+	MaxHeadingErrorDeg float64 `json:"max_heading_error_deg,omitempty"`
+
 	// StageLabelTurnDeg is how far a bottle is turned about its axis
 	// between the fridge and the stage, in gripper-angle degrees (positive
 	// turns it clockwise seen from above). Bottles stand in the fridge with
@@ -288,6 +292,12 @@ type TileConfig struct {
 	// CorrectionMm is added to every hole of this tile (world frame, mm),
 	// for the camera calibration error measured at the observe pose.
 	CorrectionMm Point `json:"correction_mm,omitempty"`
+	// HeadingDeg is which way the tile should face: the world yaw (degrees,
+	// 0 = +X, 90 = +Y) of the tag's x axis (rightward as the tag reads).
+	// A reading further off than max_heading_error_deg faults instead of
+	// picking from the wrong holes (a tile put back turned round). fridge-
+	// observe reports heading_deg to copy here. Unset: not checked.
+	HeadingDeg *float64 `json:"heading_deg,omitempty"`
 }
 
 // PoseConfig is a world-frame pose: position in mm and an orientation
@@ -829,6 +839,28 @@ func sq(v float64) float64 { return v * v }
 // flatAxes returns the tag's x and y axes projected onto the world XY plane:
 // heading only. y is rebuilt perpendicular to x, keeping the tag's
 // handedness, so a tilt can't skew or shrink the hole pattern.
+// HeadingDeg is the world yaw of the tag's x axis (rightward as the tag
+// reads), in (-180, 180].
+func (o TileObservation) HeadingDeg() float64 {
+	x, _ := flatAxes(o.R)
+	return math.Atan2(x[1], x[0]) * 180 / math.Pi
+}
+
+// CheckHeading reports an error if obs faces too far from tile's
+// heading_deg (unset: no check).
+func (c *Config) CheckHeading(tile TileConfig, obs TileObservation) error {
+	if tile.HeadingDeg == nil {
+		return nil
+	}
+	max := orDefault(c.MaxHeadingErrorDeg, 30)
+	got := obs.HeadingDeg()
+	if d := math.Abs(wrapDeg(got - *tile.HeadingDeg)); d > max {
+		return fmt.Errorf("tile %d faces %.0f deg instead of %.0f deg (%.0f deg off, more than %.0f): it may have been put back turned round; turn it to face the cart, then fridge-clear-fault",
+			tile.TagID, got, *tile.HeadingDeg, d, max)
+	}
+	return nil
+}
+
 func flatAxes(r [3][3]float64) (x, y [3]float64) {
 	x = [3]float64{r[0][0], r[1][0], 0}
 	n := math.Hypot(x[0], x[1])

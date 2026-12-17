@@ -29,6 +29,7 @@ type fakeRobot struct {
 	placeThetas []float64
 	uncorkErr   error
 	recorkErr   error
+	tagR        *[3][3]float64
 }
 
 func (r *fakeRobot) Pick(ctx context.Context, from Spot, bev Beverage, others []Occupied) error {
@@ -87,7 +88,11 @@ func (r *fakeRobot) ObserveTag(ctx context.Context, tile TileConfig) ([]TagSampl
 	}
 	out := []TagSample{}
 	for i := 0; i < 5; i++ {
-		out = append(out, TagSample{Pos: Point{-300, 250, 165.1}, R: flatTag})
+		rr := flatTag
+		if r.tagR != nil {
+			rr = *r.tagR
+		}
+		out = append(out, TagSample{Pos: Point{-300, 250, 165.1}, R: rr})
 	}
 	return out, nil
 }
@@ -1017,3 +1022,5 @@ func TestSceneHasStopperHolder(t *testing.T) {
 	}
 	t.Fatal("no holder in scene")
 }
+
+func ptrR(r [3][3]float64) *[3][3]float64 { return &r }

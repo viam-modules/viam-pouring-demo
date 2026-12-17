@@ -420,3 +420,47 @@ func TestTravelSpeed(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestCheckHeading(t *testing.T) {
+	c := testConfig()
+	obs := TileObservation{TagID: 0, Pos: Point{-300, 250, 165.1}, R: flatTag}
+	h := obs.HeadingDeg()
+	tile := TileConfig{TagID: 0}
+	if c.CheckHeading(tile, obs) != nil {
+		t.Fatal("unset heading is not checked")
+	}
+	want := h + 20
+	tile.HeadingDeg = &want
+	if err := c.CheckHeading(tile, obs); err != nil {
+		t.Fatal("20 deg off is within 30:", err)
+	}
+	// The tile put back turned round.
+	obs.R = rotZ(180, flatTag)
+	if c.CheckHeading(tile, obs) == nil {
+		t.Fatal("expected a turned-round tile to fail")
+	}
+	// Wraps across +/-180.
+	near := wrapDeg(obs.HeadingDeg() + 350)
+	tile.HeadingDeg = &near
+	if err := c.CheckHeading(tile, obs); err != nil {
+		t.Fatal("10 deg across the wrap:", err)
+	}
+}
+
+func TestTurnedTileFaultsAndIsNotStored(t *testing.T) {
+	c := testConfig()
+	h := TileObservation{R: flatTag}.HeadingDeg() // the right way round
+	c.Tiles[0].HeadingDeg = &h
+	m, _ := newTestManager(t, c, filepath.Join(t.TempDir(), "s.json"))
+	r := &fakeRobot{tagR: ptrR(rotZ(180, flatTag))}
+	if _, _, err := m.Observe(context.Background(), r, 0); err == nil {
+		t.Fatal("expected a heading fault")
+	}
+	s := m.Snapshot()
+	if s.Fault == "" {
+		t.Fatal("expected fault")
+	}
+	if _, ok := s.Tiles["0"]; ok {
+		t.Fatal("a wrong-way reading must not be stored")
+	}
+}

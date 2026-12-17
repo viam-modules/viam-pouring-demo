@@ -441,6 +441,7 @@ func (vc *VinoCart) tilePoses(obs fridge.TileObservation, spots []fridge.Spot, b
 		"samples":   obs.Samples,
 		"spread_mm": obs.SpreadMm,
 		"tilt_deg":  obs.TiltDeg,
+		"heading_deg": obs.HeadingDeg(),
 		"holes":     holes,
 	}
 }
