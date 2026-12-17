@@ -55,6 +55,39 @@
   let form = $state({ id: "", name: "", kind: "", height: 300, noStopper: false });
   // "Placed by hand" picker.
   let pick = $state("");
+  // Where the picked wine is already recorded (other than the target), and
+  // whether to mark that place empty: a bottle moved by hand left it.
+  let clearOld = $state(true);
+  const recordedAt = (id: string, except: string) => {
+    if (!st || !id) return [] as string[];
+    const at = st.slots.filter((x) => x.beverage === id && x.name !== except).map((x) => x.name);
+    if (st.staged === id && except !== "stage") at.push("stage");
+    return at;
+  };
+  const placeName = (loc: string) => (loc === "stage" ? "the staging area" : loc);
+
+  // Records pick at loc; with clearOld, also empties the one other place it
+  // was recorded.
+  async function placeByHand(loc: string) {
+    const id = pick;
+    const old = recordedAt(id, loc);
+    busy = true;
+    error = "";
+    notice = "";
+    try {
+      await command({ "fridge-set": { location: loc, beverage: id } });
+      if (clearOld && old.length === 1) {
+        await command({ "fridge-set": { location: old[0], beverage: "" } });
+      }
+      notice = `${label(id)} recorded on ${placeName(loc)}` + (clearOld && old.length === 1 ? `; ${placeName(old[0])} marked empty.` : ".");
+      pick = "";
+      await refresh();
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
 
   async function refresh() {
     try {
@@ -98,6 +131,7 @@
     editing = "";
     confirmRemove = false;
     pick = "";
+    clearOld = true;
     error = "";
     notice = "";
   }
@@ -267,8 +301,14 @@
               {#each st?.beverages ?? [] as b}<option value={b.id}>{b.name || b.id}</option>{/each}
             </select>
           </label>
+          {@const oldAt = recordedAt(pick, "stage")}
+          {#if oldAt.length === 1}
+            <label class="check"><input type="checkbox" bind:checked={clearOld} /> Taken from {placeName(oldAt[0])}: mark it empty</label>
+          {:else if oldAt.length > 1}
+            <p class="hint">{label(pick)} is also recorded in {oldAt.join(", ")}. Mark the one it came from empty.</p>
+          {/if}
           <div class="actions col">
-            <button class="primary" disabled={!pick || blocked} onclick={() => run({ "fridge-set": { location: "stage", beverage: pick } }, `${label(pick)} is on the staging area.`)}>
+            <button class="primary" disabled={!pick || blocked} onclick={() => placeByHand("stage")}>
               It's on the staging area
             </button>
             <button disabled={busy} onclick={startNew}>New wine...</button>
@@ -310,8 +350,14 @@
               {#each st?.beverages ?? [] as b}<option value={b.id}>{b.name || b.id}</option>{/each}
             </select>
           </label>
+          {@const oldAt = recordedAt(pick, selSlot.name)}
+          {#if oldAt.length === 1}
+            <label class="check"><input type="checkbox" bind:checked={clearOld} /> Taken from {placeName(oldAt[0])}: mark it empty</label>
+          {:else if oldAt.length > 1}
+            <p class="hint">{label(pick)} is also recorded in {oldAt.join(", ")}. Mark the one it came from empty.</p>
+          {/if}
           <div class="actions">
-            <button disabled={!pick || blocked} onclick={() => run({ "fridge-set": { location: selSlot!.name, beverage: pick } }, `${label(pick)} recorded in ${selSlot!.name}.`)}>
+            <button disabled={!pick || blocked} onclick={() => placeByHand(selSlot!.name)}>
               It's in {selSlot.name}
             </button>
           </div>
