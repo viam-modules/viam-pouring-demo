@@ -2,7 +2,9 @@ package pour
 
 import (
 	"errors"
+	"fmt"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/golang/geo/r3"
@@ -291,3 +293,32 @@ func TestJudgeCupSamplesFiveSampleBatches(t *testing.T) {
 		t.Fatalf("6 of 10: verdict = %v, want unstable (%v)", res.Verdict, res)
 	}
 }
+
+func TestGuestMessages(t *testing.T) {
+	two := cupObservation{Detected: true, Multiple: true, Center: r3.Vector{X: 300, Y: 290}, Width: 85, Height: 125}
+	cases := []struct {
+		obs  []cupObservation
+		want string
+	}{
+		{[]cupObservation{two, two, seen(300, 290)}, "Two glasses"},
+		{[]cupObservation{wide(500, 100), wide(500, 100), seen(500, 100)}, "besides the glass"},
+		{[]cupObservation{sized(500, 100, 60, 90), sized(500, 100, 58, 90), seen(500, 100)}, "Only part"},
+		{[]cupObservation{seen(500, 100), seen(560, 100), seen(440, 100)}, "didn't agree"},
+	}
+	for _, c := range cases {
+		msg := judgeCupSamples(c.obs, testLimits, true).guestMessage()
+		if !strings.Contains(msg, c.want) {
+			t.Errorf("message %q, want it to mention %q", msg, c.want)
+		}
+	}
+
+	err := withGuestMessage(fmt.Errorf("%w: details", errCupUnstableForTest), "Keep the glass still.")
+	if !errors.Is(err, errCupUnstableForTest) || guestMessageOf(err) != "Keep the glass still." {
+		t.Fatalf("guest error: is=%v msg=%q", errors.Is(err, errCupUnstableForTest), guestMessageOf(err))
+	}
+	if guestMessageOf(errors.New("x")) == "" {
+		t.Fatal("a plain error still gets a message")
+	}
+}
+
+var errCupUnstableForTest = errors.New("unstable")

@@ -23,31 +23,53 @@
     <span class="mono product">Wine pouring demo</span>
   </header>
 
-  <section class="cell hero">
-    <span class="eyebrow with-square">Physical AI</span>
-    <h1 class="highlighter">Picked by you. Poured&nbsp;by&nbsp;AI.</h1>
-  </section>
+  <!-- Split in halves like the two camera cells, so the lines meet. -->
+  <div class="body">
+    <section class="cell hero">
+      <span class="eyebrow with-square">Physical AI</span>
+      <h1 class="highlighter">Picked by you. Poured&nbsp;by&nbsp;AI.</h1>
+    </section>
 
-  <ol class="steps">
-    {#each steps as step, i}
-      <li class="cell step" class:active={i === activeStep}>
-        <span class="mono step-n">{step.n}</span>
-        <h4>{step.text}</h4>
-      </li>
-    {/each}
-  </ol>
+    <div class="lower">
+      <ol class="steps">
+        {#each steps as step, i}
+          <li class="cell step" class:active={i === activeStep}>
+            <span class="mono step-n">{step.n}</span>
+            <h4>{step.text}</h4>
+          </li>
+        {/each}
+      </ol>
 
-  <footer class="cell footer">
-    <span class="tagline">The harness for physical AI.</span>
-  </footer>
+      <footer class="cell footer">
+        <span class="tagline">The harness for physical AI.</span>
+      </footer>
+    </div>
+  </div>
 </aside>
 
 <style>
   .brand-panel {
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-rows: var(--header-h) minmax(0, 1fr);
     min-height: 0;
     border-right: 1px solid var(--grey);
+  }
+
+  .body {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    min-height: 0;
+  }
+
+  /* Three steps and the footer share the lower half equally. */
+  .lower {
+    display: grid;
+    grid-template-rows: repeat(4, minmax(0, 1fr));
+    min-height: 0;
+  }
+
+  .steps {
+    display: contents;
   }
 
   .cell {
@@ -59,6 +81,8 @@
     display: flex;
     align-items: center;
     gap: calc(16px * var(--scale));
+    padding-top: 0;
+    padding-bottom: 0;
   }
 
   .wordmark {
@@ -72,7 +96,7 @@
 
   .divider {
     width: 1px;
-    align-self: stretch;
+    height: calc(28px * var(--scale));
     background: var(--grey);
   }
 
@@ -82,7 +106,6 @@
   }
 
   .hero {
-    flex: 1;
     display: flex;
     flex-direction: column;
     justify-content: center;
@@ -100,7 +123,9 @@
   .step {
     position: relative;
     display: flex;
-    align-items: baseline;
+    align-items: center;
+    padding-top: 0;
+    padding-bottom: 0;
     gap: calc(20px * var(--scale));
     color: var(--text-muted);
     transition: color 0.3s;
@@ -141,6 +166,10 @@
   }
 
   .footer {
+    display: flex;
+    align-items: center;
+    padding-top: 0;
+    padding-bottom: 0;
     border-bottom: none;
   }
 

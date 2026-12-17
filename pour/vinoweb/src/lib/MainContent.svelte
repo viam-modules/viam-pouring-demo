@@ -100,7 +100,9 @@
   }
 
   .status-bar {
-    flex-shrink: 0;
+    position: relative;
+    flex: none;
+    height: var(--header-h);
     border-bottom: 1px solid var(--grey);
   }
 

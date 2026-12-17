@@ -65,6 +65,8 @@
   // -- Pickup sampling progress (full-screen view while status is "sampling") --
   let sampleDone = $state(0);
   let sampleTotal = $state(3);
+  // Why the last sampling attempt failed; shown on the progress view.
+  let sampleError = $state<string | null>(null);
   let showSampling = $state(false);
   let samplingHold: ReturnType<typeof setTimeout> | null = null;
   // After the last sample the cart goes straight to "picking"; keep the full
@@ -319,6 +321,7 @@
                 fetchPickupCloud();
               }
               if ((Object.keys(statusMessages) as StatusKey[]).includes(s as StatusKey)) {
+                sampleError = s === "sampling" && typeof r.sample_error === "string" ? r.sample_error : null;
                 applyStatus(
                   s as StatusKey,
                   typeof r.sample === "number" ? r.sample : undefined,
@@ -410,13 +413,18 @@
     rightStillImageUrl={stillImageUrls[1]}
   >
     {#snippet statusBar()}
-      <Status message={statusMessages[status]} {status} {objectCount} />
+      <Status
+        message={sampleError && status === "sampling" ? "Measuring again..." : statusMessages[status]}
+        {status}
+        error={!!sampleError && status === "sampling"}
+        {objectCount}
+      />
     {/snippet}
   </MainContent>
 </div>
 
 {#snippet samplingView()}
-  <SamplingOverlay done={sampleDone} total={sampleTotal} />
+  <SamplingOverlay done={sampleDone} total={sampleTotal} error={sampleError} />
 {/snippet}
 
 {#snippet pourDoneView()}

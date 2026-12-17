@@ -194,8 +194,11 @@ type VinoCart struct {
 	statusLock sync.Mutex
 	status     string
 	// Pickup sampling progress, for the UI while status is "sampling".
+	// sampleError is set when the last attempt failed; the UI shows it under
+	// the progress ring, rolled back to 0.
 	sampleDone  int
 	sampleTotal int
+	sampleError string
 	// Pour progress for the UI while status is "pouring": the pour camera's
 	// change from its first frame as a percent of glass_pour_motion_threshold
 	// (100 once the pour is detected). pourKnown is false when the pour has
@@ -234,7 +237,7 @@ func (vc *VinoCart) Status(ctx context.Context) (map[string]interface{}, error) 
 
 func (vc *VinoCart) statusMap() map[string]interface{} {
 	vc.statusLock.Lock()
-	status, done, total := vc.status, vc.sampleDone, vc.sampleTotal
+	status, done, total, sampleErr := vc.status, vc.sampleDone, vc.sampleTotal, vc.sampleError
 	pourPercent, pourKnown := vc.pourPercent, vc.pourKnown
 	vc.statusLock.Unlock()
 
@@ -246,6 +249,9 @@ func (vc *VinoCart) statusMap() map[string]interface{} {
 	if status == "sampling" {
 		m["sample"] = done
 		m["samples"] = total
+		if sampleErr != "" {
+			m["sample_error"] = sampleErr
+		}
 	}
 	if status == "pouring" && pourKnown {
 		m["pour_percent"] = pourPercent
@@ -384,6 +390,26 @@ func (vc *VinoCart) setSampleProgress(done, total int) {
 	vc.statusLock.Lock()
 	defer vc.statusLock.Unlock()
 	vc.sampleDone, vc.sampleTotal = done, total
+	if done > 0 {
+		vc.sampleError = "" // a new attempt has started
+	}
+}
+
+// showSampleError keeps the progress view up after a failed attempt: progress
+// back to 0 of total, and msg for the guest.
+func (vc *VinoCart) showSampleError(msg string, total int) {
+	vc.statusLock.Lock()
+	vc.sampleDone, vc.sampleTotal, vc.sampleError = 0, total, msg
+	vc.statusLock.Unlock()
+	vc.setStatusIfChanged("sampling")
+}
+
+// pickupProgressTotal is how many samples the progress view counts to.
+func (vc *VinoCart) pickupProgressTotal() int {
+	if vc.conf.PickupNoConfirm {
+		return vc.conf.pickupSamples()
+	}
+	return 2 * vc.conf.pickupSamples()
 }
 
 func (vc *VinoCart) setPourProgress(percent float64, known bool) {
@@ -408,6 +434,9 @@ func (vc *VinoCart) setStatus(s string) {
 	vc.statusLock.Lock()
 	defer vc.statusLock.Unlock()
 	vc.status = s
+	if s != "sampling" {
+		vc.sampleDone, vc.sampleError = 0, ""
+	}
 }
 
 func (vc *VinoCart) FullDemo(ctx context.Context) error {

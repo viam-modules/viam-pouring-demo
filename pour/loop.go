@@ -172,9 +172,10 @@ func (vc *VinoCart) loopCycle(ctx context.Context, stopRequested func() bool) er
 		// Nothing has moved yet, so camera errors are retried too.
 		switch {
 		case errors.Is(err, errMultipleCups):
-			// Tell the guest; keep watching until only one glass is left.
+			// Tell the guest on the progress view; keep watching until only
+			// one glass is left.
 			vc.logger.Infof("loop waiting for a glass: %v", err)
-			vc.setStatusIfChanged("multiple")
+			vc.showSampleError(guestMessageOf(err), vc.pickupProgressTotal())
 		case errors.Is(err, errNoObjects), errors.Is(err, errCupUnstable):
 			vc.logger.Debugf("loop waiting for a glass: %v", err)
 			vc.setStatusIfChanged("looking")

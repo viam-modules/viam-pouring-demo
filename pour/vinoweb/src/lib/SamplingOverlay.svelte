@@ -4,7 +4,13 @@
 
   // Shown in the main panel while the cart samples the glass before pickup.
   // `done` of `total` samples are taken; the ring fills in one step per sample.
-  let { done = 0, total = 3 }: { done?: number; total?: number } = $props();
+  // `error` is set after a failed attempt: the ring is back at 0 and the
+  // message says what happened, until the next attempt starts.
+  let {
+    done = 0,
+    total = 3,
+    error = null,
+  }: { done?: number; total?: number; error?: string | null } = $props();
 
   const steps = ["Pressing grapes…", "Distilling with AI…", "Measuring ABV…"];
 
@@ -29,7 +35,7 @@
   aria-valuemin={0}
   aria-valuemax={100}
   aria-valuenow={Math.round(fraction * 100)}
-  aria-valuetext={steps[stepIndex]}
+  aria-valuetext={error ?? steps[stepIndex]}
   transition:fade={{ duration: 250 }}
 >
   <div class="ring-wrap">
@@ -50,10 +56,16 @@
   </div>
 
   <div class="caption">
-    <span class="eyebrow with-square">Vision check</span>
+    {#if error}
+      <span class="eyebrow with-square error">Measuring again</span>
+    {:else}
+      <span class="eyebrow with-square">Vision check</span>
+    {/if}
     <div class="step-text">
-      {#key stepIndex}
-        <h2 in:fade={{ duration: 300, delay: 150 }} out:fade={{ duration: 150 }}>{steps[stepIndex]}</h2>
+      {#key error ?? stepIndex}
+        <h2 class:error-text={!!error} in:fade={{ duration: 300, delay: 150 }} out:fade={{ duration: 150 }}>
+          {error ?? steps[stepIndex]}
+        </h2>
       {/key}
     </div>
     <span class="mono count">
@@ -134,6 +146,18 @@
   .step-text h2 {
     grid-area: 1 / 1;
     color: var(--text);
+  }
+
+  .step-text h2.error-text {
+    max-width: 26ch;
+    text-wrap: balance;
+  }
+
+  .eyebrow.error {
+    color: var(--status-error);
+  }
+  .eyebrow.error::before {
+    background: var(--status-error);
   }
 
   .count {

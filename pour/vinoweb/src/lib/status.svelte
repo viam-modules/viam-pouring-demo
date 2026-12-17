@@ -4,9 +4,12 @@
   let {
     message = "",
     status = "standby",
+    error = false,
   }: {
     message?: string;
     status?: string;
+    // Show the tag in the error tone (a failed sampling attempt).
+    error?: boolean;
     objectCount?: number;
   } = $props();
 
@@ -24,7 +27,9 @@
     "manual mode": { tone: "idle" },
   };
 
-  const current = $derived(tones[status] ?? { tone: "idle" as const });
+  const current = $derived(
+    error ? { tone: "error" as const, busy: true } : (tones[status] ?? { tone: "idle" as const })
+  );
 </script>
 
 <div class="status">
@@ -32,19 +37,21 @@
     <span class="tag mono {current.tone}">{status}</span>
     <h3 class="message">{message}</h3>
   </div>
-  <div class="bar" class:busy={current.busy} aria-hidden="true"><span></span></div>
+  <div class="bar" class:busy={current.busy} class:error={current.tone === "error"} aria-hidden="true"><span></span></div>
 </div>
 
 <style>
   .status {
     width: 100%;
+    height: 100%;
   }
 
   .row {
+    height: 100%;
     display: flex;
     align-items: center;
     gap: calc(20px * var(--scale));
-    padding: var(--cell-pad);
+    padding: 0 var(--cell-pad);
   }
 
   .tag {
@@ -69,14 +76,21 @@
 
   .message {
     color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
-  /* 4px progress track; an indeterminate lime run while the cart works. */
+  /* An indeterminate lime run on the header's bottom line while the cart
+     works; no track of its own, so the row has a single 1px line. */
   .bar {
-    position: relative;
-    height: 4px;
-    background: var(--black-secondary);
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 3px;
     overflow: hidden;
+    pointer-events: none;
   }
   .bar span {
     position: absolute;
@@ -89,6 +103,9 @@
   .bar.busy span {
     opacity: 1;
     animation: run 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+  }
+  .bar.error span {
+    background: var(--status-error);
   }
   @keyframes run {
     from { transform: translateX(-100%); }

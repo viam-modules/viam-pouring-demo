@@ -1,6 +1,7 @@
 package pour
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -329,4 +330,42 @@ func median(v []float64) float64 {
 // message is all there is to match on.
 func isNoCupError(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "got 0 matching object")
+}
+
+// guestMessage says, for the kiosk, why a set of samples gave no pickup
+// point: short, plain, and something the guest can act on.
+func (c cupConsensus) guestMessage() string {
+	switch {
+	case c.multipleGlasses():
+		return "Two glasses in view. Remove one to continue."
+	case c.Detected > 0 && c.Oversized*2 > c.Detected:
+		return "Something besides the glass is in view. Keep hands clear of it."
+	case c.Detected > 0 && c.Partial*2 > c.Detected:
+		return "Only part of the glass is visible. Set it in the middle of the white area."
+	default:
+		return "The readings didn't agree. Keep the glass still."
+	}
+}
+
+// guestError carries a message for the kiosk along with the error.
+type guestError struct {
+	err   error
+	guest string
+}
+
+func (e *guestError) Error() string { return e.err.Error() }
+func (e *guestError) Unwrap() error { return e.err }
+
+// withGuestMessage attaches a kiosk message to err.
+func withGuestMessage(err error, guest string) error {
+	return &guestError{err: err, guest: guest}
+}
+
+// guestMessageOf returns the kiosk message attached to err, or a general one.
+func guestMessageOf(err error) string {
+	var g *guestError
+	if errors.As(err, &g) {
+		return g.guest
+	}
+	return "Something went wrong measuring the glass."
 }

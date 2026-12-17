@@ -34,6 +34,8 @@
   --mono-chrome: calc(12px * var(--scale));
 
   --gutter: 40px;
+  /* Both columns' header rows share this height so their lines meet. */
+  --header-h: calc(104px * var(--scale));
   --cell-pad: calc(28px * var(--scale));
 }
 

@@ -68,14 +68,16 @@ func (vc *VinoCart) LocateCup(ctx context.Context, showProgress bool) (*cupTarge
 		if err == nil {
 			moved := xyDistance(t.Center, again.Center)
 			if moved > lim.MaxDeviation {
-				err = fmt.Errorf("%w: glass moved %0.1fmm between checks", errCupUnstable, moved)
+				err = withGuestMessage(
+					fmt.Errorf("%w: glass moved %0.1fmm between checks", errCupUnstable, moved),
+					"The glass moved between checks. Let it settle.")
 			} else {
 				vc.logger.Infof("LocateCup confirmed: %0.1fmm between checks", moved)
 				t = again
 			}
 		}
 	}
-	progress.finish(err == nil)
+	progress.finish(err)
 	if err != nil {
 		return nil, err
 	}
@@ -114,9 +116,9 @@ func (vc *VinoCart) locateCup(ctx context.Context, n int, lim cupLimits, progres
 		return nil, errNoObjects
 	default:
 		if res.multipleGlasses() {
-			return nil, fmt.Errorf("%w: %v", errMultipleCups, res)
+			return nil, withGuestMessage(fmt.Errorf("%w: %v", errMultipleCups, res), res.guestMessage())
 		}
-		return nil, fmt.Errorf("%w: %v", errCupUnstable, res)
+		return nil, withGuestMessage(fmt.Errorf("%w: %v", errCupUnstable, res), res.guestMessage())
 	}
 }
 
@@ -252,14 +254,26 @@ func (p *sampleProgress) sampled(usable bool) {
 	}
 }
 
-// finish puts the status back to "looking" when sampling showed progress but
-// gave no pickup point. On success the caller moves on to "picking".
-func (p *sampleProgress) finish(found bool) {
-	if p == nil || !p.active || found {
+// finish ends progress reporting for one LocateCup. On success the caller
+// moves on to "picking". If the glass is gone, the status goes back to
+// "looking". Any other failure after progress started keeps the progress view
+// up, rolled back to 0, with a message for the guest; the next attempt clears
+// it when it starts.
+func (p *sampleProgress) finish(err error) {
+	if p == nil || err == nil {
 		return
 	}
-	p.vc.setSampleProgress(0, 0)
-	p.vc.setStatus("looking")
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	if !p.active {
+		return
+	}
+	if errors.Is(err, errNoObjects) {
+		p.vc.setStatus("looking")
+		return
+	}
+	p.vc.showSampleError(guestMessageOf(err), p.perPhase*p.phases)
 }
 
 // cupObstacle is the box the arm must not hit while approaching the cup: the
