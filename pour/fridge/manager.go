@@ -465,7 +465,6 @@ func (m *Manager) move(ctx context.Context, r Robot, from, to string) error {
 		if err := m.recork(ctx, r, id); err != nil {
 			return err
 		}
-		s = m.Snapshot()
 	}
 	// Look at the tiles involved now, while the gripper is empty.
 	fromSpot, err := m.spot(ctx, r, from)
