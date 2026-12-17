@@ -27,6 +27,8 @@ type fakeRobot struct {
 	observeErr  error
 	raiseErr    error
 	placeThetas []float64
+	uncorkErr   error
+	recorkErr   error
 }
 
 func (r *fakeRobot) Pick(ctx context.Context, from Spot, bev Beverage, others []Occupied) error {
@@ -58,6 +60,16 @@ func (r *fakeRobot) Release(ctx context.Context, to Spot, bev Beverage, others [
 func (r *fakeRobot) Raise(ctx context.Context, s Spot, bev Beverage) error {
 	r.calls = append(r.calls, "raise:"+s.Name)
 	return r.raiseErr
+}
+
+func (r *fakeRobot) Uncork(ctx context.Context, bev Beverage) error {
+	r.calls = append(r.calls, "uncork "+bev.ID)
+	return r.uncorkErr
+}
+
+func (r *fakeRobot) Recork(ctx context.Context, bev Beverage) error {
+	r.calls = append(r.calls, "recork "+bev.ID)
+	return r.recorkErr
 }
 
 func (r *fakeRobot) IsHolding(ctx context.Context) (bool, error) { return r.holding, nil }
@@ -872,4 +884,136 @@ func TestPlaceThetaWraps(t *testing.T) {
 	if got := PlaceTheta(Spot{GripThetaDeg: 5}, Spot{}); got != 5 {
 		t.Fatal(got)
 	}
+}
+
+func stopperConfig() *Config {
+	c := testConfig()
+	c.Stopper = &StopperConfig{Holder: Point{X: -100, Y: 650, Z: 60}}
+	return c
+}
+
+func TestUncorkAndRecorkBeforeLeavingStage(t *testing.T) {
+	m, _ := newTestManager(t, stopperConfig(), filepath.Join(t.TempDir(), "s.json"))
+	r := &fakeRobot{}
+	staged := m.Snapshot().Staged()
+	if staged == "" {
+		t.Fatal("test config should stage a bottle")
+	}
+	if err := m.Uncork(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if !m.Snapshot().StopperOff || len(r.calls) != 1 || r.calls[0] != "uncork "+staged {
+		t.Fatalf("%v %+v", r.calls, m.Snapshot())
+	}
+	// Uncorking again does nothing.
+	if err := m.Uncork(context.Background(), r); err != nil || len(r.calls) != 1 {
+		t.Fatalf("%v %v", err, r.calls)
+	}
+	// A swap puts the stopper back on before the bottle moves.
+	r.calls = nil
+	if err := m.Select("white"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Step(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) == 0 || r.calls[0] != "recork "+staged {
+		t.Fatalf("recork must come first: %v", r.calls)
+	}
+	if m.Snapshot().StopperOff {
+		t.Fatal("stopper should be back on")
+	}
+}
+
+func TestRecorkFailureFaultsAndKeepsBottle(t *testing.T) {
+	m, _ := newTestManager(t, stopperConfig(), filepath.Join(t.TempDir(), "s.json"))
+	r := &fakeRobot{recorkErr: errors.New("missed")}
+	staged := m.Snapshot().Staged()
+	if err := m.SetStopperOff(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.RequestReturn(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = m.Step(context.Background(), r)
+	s := m.Snapshot()
+	if s.Fault == "" || s.Staged() != staged || !s.StopperOff || s.Transit != nil {
+		t.Fatalf("%+v", s)
+	}
+	for _, c := range r.calls {
+		if strings.HasPrefix(c, "pick") {
+			t.Fatal("moved the bottle without its stopper", r.calls)
+		}
+	}
+}
+
+func TestUncorkFailureFaults(t *testing.T) {
+	m, _ := newTestManager(t, stopperConfig(), filepath.Join(t.TempDir(), "s.json"))
+	r := &fakeRobot{uncorkErr: errors.New("no grip")}
+	if err := m.Uncork(context.Background(), r); err == nil {
+		t.Fatal("expected error")
+	}
+	if s := m.Snapshot(); s.Fault == "" || s.StopperOff {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestNoStopperBeverageSkipped(t *testing.T) {
+	c := stopperConfig()
+	staged := c.Stage.Beverage
+	for i := range c.Beverages {
+		if c.Beverages[i].ID == staged {
+			c.Beverages[i].NoStopper = true
+		}
+	}
+	m, _ := newTestManager(t, c, filepath.Join(t.TempDir(), "s.json"))
+	r := &fakeRobot{}
+	if err := m.Uncork(context.Background(), r); err != nil || len(r.calls) != 0 || m.Snapshot().StopperOff {
+		t.Fatalf("%v %v", err, r.calls)
+	}
+}
+
+func TestNoStopperConfigSkipped(t *testing.T) {
+	m, _ := newTestManager(t, testConfig(), filepath.Join(t.TempDir(), "s.json"))
+	r := &fakeRobot{}
+	if err := m.Uncork(context.Background(), r); err != nil || len(r.calls) != 0 {
+		t.Fatalf("%v %v", err, r.calls)
+	}
+}
+
+func TestSetStageClearsStopperOff(t *testing.T) {
+	m, _ := newTestManager(t, stopperConfig(), filepath.Join(t.TempDir(), "s.json"))
+	_ = m.SetStopperOff(true)
+	if err := m.SetLocation(Stage, "white"); err != nil {
+		t.Fatal(err)
+	}
+	if m.Snapshot().StopperOff {
+		t.Fatal("hand-set stage bottle should wear its stopper")
+	}
+}
+
+func TestStopperGrip(t *testing.T) {
+	c := stopperConfig()
+	g := c.StopperGrip(Beverage{BottleHeightMm: 300})
+	if g.X != c.Stage.X || g.Y != c.Stage.Y || g.Z != c.Stage.Z+312 {
+		t.Fatalf("%+v", g)
+	}
+	bad := stopperConfig()
+	bad.Stopper.Holder = Point{}
+	if bad.Validate(300) == nil {
+		t.Fatal("holder required")
+	}
+}
+
+func TestSceneHasStopperHolder(t *testing.T) {
+	m, _ := newTestManager(t, stopperConfig(), filepath.Join(t.TempDir(), "s.json"))
+	for _, o := range m.Scene() {
+		if o.ID == "stopper-holder" {
+			if !o.Plan || o.Dims.Z <= 0 || o.Center.Y != 650 {
+				t.Fatalf("%+v", o)
+			}
+			return
+		}
+	}
+	t.Fatal("no holder in scene")
 }

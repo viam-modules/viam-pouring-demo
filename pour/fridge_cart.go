@@ -270,7 +270,7 @@ func (vc *VinoCart) useStagedBottleHeight() {
 // a fridge command.
 func (vc *VinoCart) fridgeDoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, bool, error) {
 	isFridgeCmd := false
-	for _, k := range []string{"select-beverage", "fridge-status", "fridge-set", "fridge-clear-fault", "fridge-retry", "fridge-reset-state", "fridge-step", "fridge-restock", "fridge-observe", "fridge-hole-pose", "fridge-return", "fridge-scene"} {
+	for _, k := range []string{"select-beverage", "fridge-status", "fridge-set", "fridge-clear-fault", "fridge-retry", "fridge-reset-state", "fridge-step", "fridge-restock", "fridge-observe", "fridge-hole-pose", "fridge-return", "fridge-scene", "fridge-uncork", "fridge-recork", "fridge-stopper-set"} {
 		if _, ok := cmd[k]; ok {
 			isFridgeCmd = true
 		}
@@ -356,6 +356,25 @@ func (vc *VinoCart) fridgeDoCommand(ctx context.Context, cmd map[string]interfac
 		return res, true, nil
 	case cmd["fridge-return"] == true:
 		err = vc.fridge.RequestReturn()
+	case cmd["fridge-uncork"] == true:
+		err = vc.withMotion(ctx, func() error {
+			ctx, done := vc.stoppable(ctx)
+			defer done()
+			return vc.fridge.Uncork(ctx, vc.fridgeRobot)
+		})
+	case cmd["fridge-recork"] == true:
+		err = vc.withMotion(ctx, func() error {
+			ctx, done := vc.stoppable(ctx)
+			defer done()
+			return vc.fridge.Recork(ctx, vc.fridgeRobot)
+		})
+	case cmd["fridge-stopper-set"] != nil:
+		args, ok := cmd["fridge-stopper-set"].(map[string]interface{})
+		off, ok2 := args["off"].(bool)
+		if !ok || !ok2 {
+			return nil, true, fmt.Errorf(`fridge-stopper-set must be {"off": true|false}`)
+		}
+		err = vc.fridge.SetStopperOff(off)
 	case cmd["fridge-scene"] == true:
 		return map[string]interface{}{"objects": sceneToMaps(vc.fridge.Scene())}, true, nil
 	case cmd["fridge-retry"] == true:

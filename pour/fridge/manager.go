@@ -38,6 +38,12 @@ type Robot interface {
 	ObserveTag(ctx context.Context, tile TileConfig) ([]TagSample, error)
 	// IsHolding reports whether the gripper is holding something.
 	IsHolding(ctx context.Context) (bool, error)
+	// Uncork lifts the stopper off bev standing at the stage and sets it in
+	// the holder, leaving the gripper open and empty.
+	Uncork(ctx context.Context, bev Beverage) error
+	// Recork picks the stopper up from the holder and presses it into bev
+	// at the stage, leaving the gripper open and empty.
+	Recork(ctx context.Context, bev Beverage) error
 	// Raise moves the gripper, holding a bottle, straight up along s's
 	// bottle axis from wherever it is until it is at least at s's lift
 	// height, so the bottle is out of its hole (or off the stage) before a
@@ -454,6 +460,13 @@ func (m *Manager) move(ctx context.Context, r Robot, from, to string) error {
 	if s.Locations[to] != "" {
 		return fmt.Errorf("%q is occupied by %q", to, s.Locations[to])
 	}
+	// A staged bottle gets its stopper back before it goes anywhere.
+	if from == Stage && s.StopperOff {
+		if err := m.recork(ctx, r, id); err != nil {
+			return err
+		}
+		s = m.Snapshot()
+	}
 	// Look at the tiles involved now, while the gripper is empty.
 	fromSpot, err := m.spot(ctx, r, from)
 	if err != nil {
@@ -613,6 +626,60 @@ func (m *Manager) recover(ctx context.Context, r Robot) error {
 	default:
 		return m.fault(fmt.Sprintf("%q was being carried from %q to %q and the gripper is now empty; find the bottle and use fridge-set", t.Beverage, t.From, t.To))
 	}
+}
+
+// Uncork takes the staged bottle's stopper off, if it has one and it is
+// still on. Call it with the arm free, before a pour.
+func (m *Manager) Uncork(ctx context.Context, r Robot) error {
+	s := m.Snapshot()
+	if s.Fault != "" {
+		return fmt.Errorf("fridge needs attention: %s", s.Fault)
+	}
+	id := s.Staged()
+	if id == "" || s.StopperOff || !m.cfg.HasStopper(m.bev(id)) {
+		return nil
+	}
+	m.setAction("uncorking")
+	defer m.setAction("")
+	m.logger.Infof("fridge: taking the stopper off %q", id)
+	if err := r.Uncork(ctx, m.bev(id)); err != nil {
+		holding, herr := r.IsHolding(ctx)
+		if herr != nil || holding {
+			return m.fault(fmt.Sprintf("taking the stopper off %q failed (%v); the stopper may be in the gripper", id, err))
+		}
+		// Gripper empty: either it never got the stopper (still on the
+		// bottle) or it let go in the holder. Don't pour a stoppered bottle.
+		return m.fault(fmt.Sprintf("taking the stopper off %q failed: %v; check where the stopper is, then fridge-stopper-set and fridge-clear-fault", id, err))
+	}
+	return m.commit(func(s *State) error { s.StopperOff = true; return nil })
+}
+
+// Recork puts the staged bottle's stopper back on, if it is off.
+func (m *Manager) Recork(ctx context.Context, r Robot) error {
+	s := m.Snapshot()
+	if s.Fault != "" {
+		return fmt.Errorf("fridge needs attention: %s", s.Fault)
+	}
+	if s.Staged() == "" || !s.StopperOff {
+		return nil
+	}
+	return m.recork(ctx, r, s.Staged())
+}
+
+func (m *Manager) recork(ctx context.Context, r Robot, id string) error {
+	m.setAction("recorking")
+	defer m.setAction("")
+	m.logger.Infof("fridge: putting the stopper back on %q", id)
+	if err := r.Recork(ctx, m.bev(id)); err != nil {
+		return m.fault(fmt.Sprintf("putting the stopper back on %q failed: %v; check where the stopper is, then fridge-stopper-set and fridge-clear-fault", id, err))
+	}
+	return m.commit(func(s *State) error { s.StopperOff = false; return nil })
+}
+
+// SetStopperOff records by hand whether the staged bottle's stopper is in
+// the holder.
+func (m *Manager) SetStopperOff(off bool) error {
+	return m.commit(func(s *State) error { s.StopperOff = off; return nil })
 }
 
 // raiseAt lifts the gripped bottle straight up out of location name, using
@@ -787,6 +854,8 @@ func (m *Manager) SetLocation(name, id string) error {
 		s.Locations[name] = id
 		if name == Stage {
 			s.StagedFrom = ""
+			// A bottle set on the stage by hand wears its stopper.
+			s.StopperOff = false
 			if id == "" {
 				s.StagedSince = time.Time{}
 			} else {
@@ -937,6 +1006,9 @@ func (m *Manager) Status() map[string]interface{} {
 			}
 		}
 		out["tiles"] = tiles
+	}
+	if m.cfg.Stopper != nil {
+		out["stopper_off"] = s.StopperOff
 	}
 	if s.Transit != nil {
 		out["transit"] = map[string]interface{}{

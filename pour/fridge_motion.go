@@ -406,6 +406,117 @@ func (fr *fridgeRobot) Raise(ctx context.Context, s fridge.Spot, bev fridge.Beve
 	return fr.straight(ctx, s, pose, "fridge-raise-"+s.Name)
 }
 
+// stopperPose is the gripper pointing straight down at p with the stage's
+// gripper angle.
+func (fr *fridgeRobot) stopperPose(p fridge.Point) *referenceframe.PoseInFrame {
+	return alongAxis(p, fridge.Up, fr.cfg.StageSpot().GripThetaDeg)
+}
+
+var holderSpot = fridge.Spot{Name: "stopper-holder"}
+
+func (fr *fridgeRobot) Uncork(ctx context.Context, bev fridge.Beverage) error {
+	sc := fr.cfg.Stopper
+	stage := fr.cfg.StageSpot()
+	grip := fr.cfg.StopperGrip(bev)
+	above := grip.Add(fridge.Up.Scale(sc.Hover()))
+	holder := sc.Holder
+	holderAbove := holder.Add(fridge.Up.Scale(sc.Hover()))
+
+	if err := fr.vc.c.FridgeGripper.Open(ctx, nil); err != nil {
+		return err
+	}
+	if err := fr.travel(ctx, fr.stopperPose(above), nil, "stopper-approach-bottle"); err != nil {
+		return err
+	}
+	if err := fr.straight(ctx, stage, fr.stopperPose(grip), "stopper-descend-bottle"); err != nil {
+		return err
+	}
+	got, err := fr.grabbed(ctx)
+	if err != nil {
+		return err
+	}
+	if !got {
+		_ = fr.vc.c.FridgeGripper.Open(ctx, nil)
+		upErr := fr.straight(ctx, stage, fr.stopperPose(above), "stopper-empty-retreat")
+		return errors.Join(errors.New("gripper closed on nothing at the stopper"), upErr)
+	}
+	// Ease it out of the neck.
+	if err := fr.straightSpeed(ctx, stage, fr.stopperPose(grip.Add(fridge.Up.Scale(sc.Pull()))), "stopper-pull", 10); err != nil {
+		return err
+	}
+	if holding, err := fr.IsHolding(ctx); err != nil {
+		return err
+	} else if !holding {
+		return errors.New("the stopper slipped out of the gripper while pulling it")
+	}
+	if sc.Hover() > sc.Pull() {
+		if err := fr.straight(ctx, stage, fr.stopperPose(above), "stopper-lift"); err != nil {
+			return err
+		}
+	}
+	if err := fr.free(ctx, fr.stopperPose(holderAbove), nil, "stopper-to-holder"); err != nil {
+		return err
+	}
+	if err := fr.straight(ctx, holderSpot, fr.stopperPose(holder), "stopper-into-holder"); err != nil {
+		return err
+	}
+	if err := fr.vc.c.FridgeGripper.Open(ctx, nil); err != nil {
+		return err
+	}
+	if !sleepCtx(ctx, 300*time.Millisecond) {
+		return ctx.Err()
+	}
+	return fr.straight(ctx, holderSpot, fr.stopperPose(holderAbove), "stopper-holder-retreat")
+}
+
+func (fr *fridgeRobot) Recork(ctx context.Context, bev fridge.Beverage) error {
+	sc := fr.cfg.Stopper
+	stage := fr.cfg.StageSpot()
+	grip := fr.cfg.StopperGrip(bev)
+	above := grip.Add(fridge.Up.Scale(sc.Hover()))
+	holder := sc.Holder
+	holderAbove := holder.Add(fridge.Up.Scale(sc.Hover()))
+
+	if err := fr.vc.c.FridgeGripper.Open(ctx, nil); err != nil {
+		return err
+	}
+	if err := fr.travel(ctx, fr.stopperPose(holderAbove), nil, "stopper-approach-holder"); err != nil {
+		return err
+	}
+	if err := fr.straight(ctx, holderSpot, fr.stopperPose(holder), "stopper-descend-holder"); err != nil {
+		return err
+	}
+	got, err := fr.grabbed(ctx)
+	if err != nil {
+		return err
+	}
+	if !got {
+		_ = fr.vc.c.FridgeGripper.Open(ctx, nil)
+		upErr := fr.straight(ctx, holderSpot, fr.stopperPose(holderAbove), "stopper-empty-retreat")
+		return errors.Join(errors.New("no stopper in the holder"), upErr)
+	}
+	if err := fr.straight(ctx, holderSpot, fr.stopperPose(holderAbove), "stopper-lift-holder"); err != nil {
+		return err
+	}
+	if err := fr.free(ctx, fr.stopperPose(above), nil, "stopper-to-bottle"); err != nil {
+		return err
+	}
+	// Down to just above the neck, then slowly press it in.
+	if err := fr.straight(ctx, stage, fr.stopperPose(grip.Add(fridge.Up.Scale(sc.Pull()))), "stopper-descend-bottle"); err != nil {
+		return err
+	}
+	if err := fr.straightSpeed(ctx, stage, fr.stopperPose(grip.Add(fridge.Up.Scale(-sc.Press()))), "stopper-press", 10); err != nil {
+		return err
+	}
+	if err := fr.vc.c.FridgeGripper.Open(ctx, nil); err != nil {
+		return err
+	}
+	if !sleepCtx(ctx, 300*time.Millisecond) {
+		return ctx.Err()
+	}
+	return fr.straight(ctx, stage, fr.stopperPose(above), "stopper-bottle-retreat")
+}
+
 func (fr *fridgeRobot) IsHolding(ctx context.Context) (bool, error) {
 	s, err := fr.vc.c.FridgeGripper.IsHoldingSomething(ctx, nil)
 	if err != nil {

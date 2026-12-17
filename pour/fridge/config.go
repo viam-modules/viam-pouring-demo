@@ -166,6 +166,10 @@ type Config struct {
 	// mode only: in loop mode the loop pours whenever a glass shows up.
 	PourAfterSelect bool `json:"pour_after_select,omitempty"`
 
+	// Stopper, when set, takes stoppers off before pouring and puts them
+	// back before a bottle leaves the stage.
+	Stopper *StopperConfig `json:"stopper,omitempty"`
+
 	// StageLabelTurnDeg is how far a bottle is turned about its axis
 	// between the fridge and the stage, in gripper-angle degrees (positive
 	// turns it clockwise seen from above). Bottles stand in the fridge with
@@ -217,6 +221,59 @@ type BeverageConfig struct {
 	Kind string `json:"kind,omitempty"`
 	// BottleHeightMm defaults to the cart's bottle_height.
 	BottleHeightMm float64 `json:"bottle_height_mm,omitempty"`
+	// NoStopper: this bottle has no stopper to take off before pouring,
+	// when the stopper block is configured.
+	NoStopper bool `json:"no_stopper,omitempty"`
+}
+
+// StopperConfig turns on taking each bottle's stopper (a Vacu Vin vacuum
+// stopper) off before a pour and putting it back before the bottle leaves
+// the stage. The fridge arm lifts it off the staged bottle, sets it in a
+// holder beside the stage, and later picks it up and presses it back in.
+type StopperConfig struct {
+	// Holder is where the gripper closes on a stopper sitting in its holder
+	// (world frame, mm).
+	Holder Point `json:"holder"`
+	// GripAboveBottleMm is how far above the top of the bottle (its
+	// configured height) the gripper closes on a stopper that is in the
+	// bottle. Default 12.
+	GripAboveBottleMm float64 `json:"grip_above_bottle_mm,omitempty"`
+	// PullMm is how far the stopper is pulled straight up, slowly, to get it
+	// out of the neck. Default 50.
+	PullMm float64 `json:"pull_mm,omitempty"`
+	// PressMm is how much further down than GripAboveBottleMm the gripper
+	// pushes when putting a stopper back in. Default 5.
+	PressMm float64 `json:"press_mm,omitempty"`
+	// HoverMm is how far above a grip point moves to and from it start and
+	// end (straight down and up from there). Default 80.
+	HoverMm float64 `json:"hover_mm,omitempty"`
+	// HolderSizeMm is the holder's footprint and height for collision
+	// checking by the other arm (box from the stage surface up to just
+	// below Holder). Default 70 x 70.
+	HolderSizeMm *XY `json:"holder_size_mm,omitempty"`
+}
+
+func (s *StopperConfig) gripAbove() float64 { return orDefault(s.GripAboveBottleMm, 12) }
+
+// Pull is the extraction pull, mm.
+func (s *StopperConfig) Pull() float64 { return orDefault(s.PullMm, 50) }
+
+// Press is the extra push when re-inserting, mm.
+func (s *StopperConfig) Press() float64 { return orDefault(s.PressMm, 5) }
+
+// Hover is the approach distance above stopper grip points, mm.
+func (s *StopperConfig) Hover() float64 { return orDefault(s.HoverMm, 80) }
+
+// StopperGrip is where the gripper closes on bev's stopper while it is in
+// the bottle at the stage.
+func (c *Config) StopperGrip(bev Beverage) Point {
+	st := c.StageSpot()
+	return Point{st.Base.X, st.Base.Y, st.Base.Z + bev.BottleHeightMm + c.Stopper.gripAbove()}
+}
+
+// HasStopper reports whether bev's stopper is handled.
+func (c *Config) HasStopper(bev Beverage) bool {
+	return c.Stopper != nil && bev.Stopper
 }
 
 // TileConfig is one cover tile.
@@ -422,6 +479,17 @@ func (c *Config) Validate(defaultBottleHeight float64) error {
 	}
 	if c.FloorTiltDeg < 0 || c.FloorTiltDeg > 30 {
 		return fmt.Errorf("fridge: floor_tilt_deg must be 0-30")
+	}
+	if c.Stopper != nil {
+		h := c.Stopper.Holder
+		if h.X == 0 && h.Y == 0 && h.Z == 0 {
+			return fmt.Errorf("fridge: stopper.holder is required")
+		}
+		for _, v := range []float64{c.Stopper.GripAboveBottleMm, c.Stopper.PullMm, c.Stopper.PressMm, c.Stopper.HoverMm} {
+			if v < 0 {
+				return fmt.Errorf("fridge: stopper distances must not be negative")
+			}
+		}
 	}
 	if c.TravelSpeedSetting > 200 {
 		return fmt.Errorf("fridge: travel_speed must be at most 200")
@@ -657,12 +725,14 @@ type Beverage struct {
 	Name           string
 	Kind           string
 	BottleHeightMm float64
+	// Stopper: the bottle wears a stopper (see Config.Stopper).
+	Stopper bool
 }
 
 func (c *Config) beverage(id string, defaultHeight float64) (Beverage, bool) {
 	for _, b := range c.Beverages {
 		if b.ID == id {
-			return Beverage{ID: b.ID, Name: b.Name, Kind: b.Kind, BottleHeightMm: orDefault(b.BottleHeightMm, defaultHeight)}, true
+			return Beverage{ID: b.ID, Name: b.Name, Kind: b.Kind, BottleHeightMm: orDefault(b.BottleHeightMm, defaultHeight), Stopper: !b.NoStopper}, true
 		}
 	}
 	return Beverage{}, false

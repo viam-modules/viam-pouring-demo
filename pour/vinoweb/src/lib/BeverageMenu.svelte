@@ -18,6 +18,8 @@
     returning: "Returning the bottle to the fridge to keep it chilled",
     recovering: "Recovering after a restart...",
     looking: "Checking the fridge...",
+    uncorking: "Opening your bottle...",
+    recorking: "Closing the bottle...",
   };
 
   async function choose(id: string, available: boolean) {

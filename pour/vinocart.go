@@ -711,6 +711,14 @@ func (vc *VinoCart) Touch(ctx context.Context) error {
 		return fmt.Errorf("too many objects %d", len(objects))
 	}
 
+	// A guest's glass is waiting: take the staged bottle's stopper off now,
+	// with the left arm still free (it picks up the glass next).
+	if vc.fridge != nil {
+		if err := vc.fridge.Uncork(ctx, vc.fridgeRobot); err != nil {
+			return err
+		}
+	}
+
 	vc.setStatus("picking")
 
 	obj := objects[0]

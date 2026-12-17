@@ -85,6 +85,26 @@ func (m *Manager) Scene(exclude ...string) []SceneObject {
 		})
 	}
 
+	if sc := m.cfg.Stopper; sc != nil {
+		// The stopper holder: a box from the stage surface up to just below
+		// where the gripper closes on a stopper in it, so the other arm's
+		// moves (and the glass) keep clear of it.
+		size := XY{X: 70, Y: 70}
+		if sc.HolderSizeMm != nil {
+			size = *sc.HolderSizeMm
+		}
+		floor := m.cfg.Stage.Z
+		top := sc.Holder.Z - 15
+		if top > floor {
+			out = append(out, SceneObject{
+				ID: "stopper-holder", Kind: "holder", Label: "stopper holder",
+				Center: Point{sc.Holder.X, sc.Holder.Y, (floor + top) / 2},
+				Dims:   Point{size.X, size.Y, top - floor},
+				Plan:   true,
+			})
+		}
+	}
+
 	tags := make([]string, 0, len(s.Tiles))
 	for k := range s.Tiles {
 		tags = append(tags, k)

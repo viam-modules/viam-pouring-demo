@@ -64,6 +64,10 @@ type State struct {
 
 	Transit *Transit `json:"transit,omitempty"`
 
+	// StopperOff: the staged bottle's stopper is in the holder (taken off
+	// for pouring); it goes back on before the bottle leaves the stage.
+	StopperOff bool `json:"stopper_off,omitempty"`
+
 	// Fault stops all automatic moves until an operator clears it.
 	Fault string `json:"fault,omitempty"`
 
