@@ -56,11 +56,29 @@ type cupLimits struct {
 // cupObservation is one sample of the cup camera: whether a cup cloud came
 // back, and if so the center of its bounding box in the world frame (mm), its
 // width (mean of the X and Y extents, mm) and its height (Z extent, mm).
+//
+// Multiple marks a sample whose cloud held two or more glass-sized objects
+// (see clusterGlasses). It counts as detected but is never used.
 type cupObservation struct {
 	Detected bool
+	Multiple bool
 	Center   r3.Vector
 	Width    float64
 	Height   float64
+}
+
+// usable reports whether o could be the glass on its own: detected, one
+// glass-sized object, not too wide, not too short.
+func (o cupObservation) usable(lim cupLimits) bool {
+	switch {
+	case !o.Detected, o.Multiple:
+		return false
+	case lim.MaxWidth > 0 && o.Width > lim.MaxWidth:
+		return false
+	case lim.MinHeight > 0 && o.Height < lim.MinHeight:
+		return false
+	}
+	return true
 }
 
 type cupVerdict int
@@ -107,6 +125,8 @@ type cupConsensus struct {
 	// Neither is ever an inlier, and neither counts as empty.
 	Oversized int
 	Partial   int
+	// Multiple counts samples holding two or more glass-sized objects.
+	Multiple int
 	// Misshapen counts samples at the agreed position whose height or width
 	// is off from the others by more than MaxShapeDeviation.
 	Misshapen int
@@ -127,9 +147,15 @@ type cupConsensus struct {
 }
 
 func (c cupConsensus) String() string {
-	return fmt.Sprintf("%v: center=(%0.1f, %0.1f, %0.1f) size=%0.0fx%0.0fmm detected=%d/%d oversized=%d partial=%d misshapen=%d inliers=%d spread=%0.1fmm inlier_spread=%0.1fmm",
+	return fmt.Sprintf("%v: center=(%0.1f, %0.1f, %0.1f) size=%0.0fx%0.0fmm detected=%d/%d multiple=%d oversized=%d partial=%d misshapen=%d inliers=%d spread=%0.1fmm inlier_spread=%0.1fmm",
 		c.Verdict, c.Center.X, c.Center.Y, c.Center.Z, c.Width, c.Height, c.Detected, c.Total,
-		c.Oversized, c.Partial, c.Misshapen, len(c.Inliers), c.Spread, c.InlierSpread)
+		c.Multiple, c.Oversized, c.Partial, c.Misshapen, len(c.Inliers), c.Spread, c.InlierSpread)
+}
+
+// multipleGlasses reports whether most detected samples held two or more
+// glasses: the cart must not guess which one to pick (one may be full).
+func (c cupConsensus) multipleGlasses() bool {
+	return c.Detected > 0 && c.Multiple*2 > c.Detected
 }
 
 // judgeCupSamples decides whether a set of cup observations is good enough to
@@ -160,6 +186,8 @@ func judgeCupSamples(obs []cupObservation, lim cupLimits, final bool) cupConsens
 		}
 		res.Detected++
 		switch {
+		case o.Multiple:
+			res.Multiple++
 		case lim.MaxWidth > 0 && o.Width > lim.MaxWidth:
 			res.Oversized++
 		case lim.MinHeight > 0 && o.Height < lim.MinHeight:

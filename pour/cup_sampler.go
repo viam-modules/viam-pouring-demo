@@ -8,9 +8,14 @@ import (
 
 	"github.com/golang/geo/r3"
 
+	"go.viam.com/rdk/pointcloud"
 	"go.viam.com/rdk/spatialmath"
 	viz "go.viam.com/rdk/vision"
 )
+
+// errMultipleCups means most samples held two or more glass-sized objects.
+// The cart does not guess which to pick: one of them may already be poured.
+var errMultipleCups = errors.New("more than one glass in view")
 
 // errCupUnstable means the cup camera saw a glass but the samples did not agree
 // on where it is, even after the extra batch (for example the glass was still
@@ -79,20 +84,22 @@ func (vc *VinoCart) LocateCup(ctx context.Context, showProgress bool) (*cupTarge
 
 func (vc *VinoCart) locateCup(ctx context.Context, n int, lim cupLimits, progress *sampleProgress) (*cupTarget, error) {
 	start := time.Now()
-	objs, err := vc.sampleCups(ctx, n, progress)
+	objs, obs, err := vc.sampleCups(ctx, n, lim, progress)
 	if err != nil {
 		return nil, err
 	}
-	res := judgeCupSamples(cupObservations(objs), lim, false)
+	res := judgeCupSamples(obs, lim, false)
 	vc.logger.Infof("LocateCup batch 1 in %v: %v", time.Since(start), res)
 
-	if res.Verdict == cupNeedMore {
-		more, err := vc.sampleCups(ctx, n, progress)
+	// Two glasses in view will not settle into one: don't spend a batch on it.
+	if res.Verdict == cupNeedMore && !res.multipleGlasses() {
+		moreObjs, moreObs, err := vc.sampleCups(ctx, n, lim, progress)
 		if err != nil {
 			return nil, err
 		}
-		objs = append(objs, more...)
-		res = judgeCupSamples(cupObservations(objs), lim, true)
+		objs = append(objs, moreObjs...)
+		obs = append(obs, moreObs...)
+		res = judgeCupSamples(obs, lim, true)
 		vc.logger.Infof("LocateCup batch 2 in %v: %v", time.Since(start), res)
 	}
 
@@ -106,36 +113,96 @@ func (vc *VinoCart) locateCup(ctx context.Context, n int, lim cupLimits, progres
 	case cupAbsent:
 		return nil, errNoObjects
 	default:
+		if res.multipleGlasses() {
+			return nil, fmt.Errorf("%w: %v", errMultipleCups, res)
+		}
 		return nil, fmt.Errorf("%w: %v", errCupUnstable, res)
 	}
 }
 
-// sampleCups reads the cup camera n times. An entry is nil when that sample saw
-// no cup.
-func (vc *VinoCart) sampleCups(ctx context.Context, n int, progress *sampleProgress) ([]*viz.Object, error) {
-	out := make([]*viz.Object, 0, n)
+// sampleCups reads the cup camera n times and judges each sample (see
+// observeCup). objs[i] is nil when sample i saw nothing; otherwise it is the
+// cloud that sample i's position came from.
+func (vc *VinoCart) sampleCups(ctx context.Context, n int, lim cupLimits, progress *sampleProgress) ([]*viz.Object, []cupObservation, error) {
+	objs := make([]*viz.Object, 0, n)
+	obs := make([]cupObservation, 0, n)
 	for i := 0; i < n; i++ {
 		if i > 0 {
 			if err := sleepCtx(ctx, vc.conf.pickupSampleInterval()); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		objects, err := vc.FindCups(ctx)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		switch len(objects) {
-		case 0:
-			out = append(out, nil)
-		case 1:
-			out = append(out, objects[0])
-		default:
-			return nil, fmt.Errorf("too many objects %d", len(objects))
+		if len(objects) > 1 {
+			return nil, nil, fmt.Errorf("too many objects %d", len(objects))
 		}
-		last := out[len(out)-1]
-		progress.sampled(last != nil && last.Size() > 0)
+		var o cupObservation
+		var obj *viz.Object
+		if len(objects) == 1 && objects[0].Size() > 0 {
+			o, obj = vc.observeCup(objects[0], lim)
+		}
+		objs = append(objs, obj)
+		obs = append(obs, o)
+		// The progress view starts on a sample that could be the glass, not on
+		// a hand or two glasses.
+		progress.sampled(o.usable(lim))
 	}
-	return out, nil
+	return objs, obs, nil
+}
+
+// observeCup turns one cup cloud into an observation. The cloud is split by
+// footprint (clusterGlasses): with exactly one glass-sized object, that object
+// alone is the observation and its points are returned, so stray specks and
+// anything standing apart do not move or widen it. With two or more, the
+// sample is marked Multiple. With none, the whole cloud is judged as is (it
+// will read too wide or too short).
+func (vc *VinoCart) observeCup(obj *viz.Object, lim cupLimits) (cupObservation, *viz.Object) {
+	pts := make([]r3.Vector, 0, obj.Size())
+	obj.Iterate(0, 0, func(p r3.Vector, _ pointcloud.Data) bool {
+		pts = append(pts, p)
+		return true
+	})
+	glasses, counted := clusterGlasses(pts, lim, vc.conf.cupWidth())
+
+	md := obj.MetaData()
+	whole := cupObservation{
+		Detected: true,
+		Center:   md.Center(),
+		// Same width and height as AnalyzeObject.
+		Width:  ((md.MaxX - md.MinX) + (md.MaxY - md.MinY)) / 2,
+		Height: md.MaxZ - md.MinZ,
+	}
+
+	switch len(glasses) {
+	case 0:
+		vc.logger.Infof("cup sample: %d objects, none glass-sized; whole cloud %0.0fx%0.0fmm at (%0.1f, %0.1f)",
+			counted, whole.Width, whole.Height, whole.Center.X, whole.Center.Y)
+		return whole, obj
+	case 1:
+		g := glasses[0]
+		vc.logger.Infof("cup sample: %d objects, 1 glass %0.0fx%0.0fmm at (%0.1f, %0.1f) (%d of %d points)",
+			counted, g.Width, g.Height, g.Center.X, g.Center.Y, len(g.Points), len(pts))
+		if len(g.Points) == len(pts) {
+			return cupObservation{Detected: true, Center: g.Center, Width: g.Width, Height: g.Height}, obj
+		}
+		pc := pointcloud.NewBasicEmpty()
+		for _, i := range g.Points {
+			if err := pc.Set(pts[i], nil); err != nil {
+				vc.logger.Warnf("cup sample: keeping whole cloud: %v", err)
+				return whole, obj
+			}
+		}
+		return cupObservation{Detected: true, Center: g.Center, Width: g.Width, Height: g.Height},
+			&viz.Object{PointCloud: pc}
+	default:
+		vc.logger.Infof("cup sample: %d glasses in view, at (%0.1f, %0.1f) and (%0.1f, %0.1f)",
+			len(glasses), glasses[0].Center.X, glasses[0].Center.Y, glasses[1].Center.X, glasses[1].Center.Y)
+		g := glasses[0]
+		return cupObservation{Detected: true, Multiple: true, Center: g.Center, Width: g.Width, Height: g.Height}, obj
+	}
 }
 
 // sampleProgress reports pickup sampling to the status for the UI. A nil
@@ -159,14 +226,14 @@ func (p *sampleProgress) nextPhase() {
 	p.taken = 0
 }
 
-// sampled records one sample. Progress starts at the first sample that sees
-// something.
-func (p *sampleProgress) sampled(detected bool) {
+// sampled records one sample. Progress starts at the first sample that could
+// be the glass (see cupObservation.usable).
+func (p *sampleProgress) sampled(usable bool) {
 	if p == nil {
 		return
 	}
 	p.taken++
-	if !p.active && !detected {
+	if !p.active && !usable {
 		return
 	}
 	inPhase := p.taken
@@ -193,24 +260,6 @@ func (p *sampleProgress) finish(found bool) {
 	}
 	p.vc.setSampleProgress(0, 0)
 	p.vc.setStatus("looking")
-}
-
-func cupObservations(objs []*viz.Object) []cupObservation {
-	obs := make([]cupObservation, len(objs))
-	for i, o := range objs {
-		if o == nil || o.Size() == 0 {
-			continue
-		}
-		md := o.MetaData()
-		obs[i] = cupObservation{
-			Detected: true,
-			Center:   md.Center(),
-			// Same width and height as AnalyzeObject.
-			Width:  ((md.MaxX - md.MinX) + (md.MaxY - md.MinY)) / 2,
-			Height: md.MaxZ - md.MinZ,
-		}
-	}
-	return obs
 }
 
 // cupObstacle is the box the arm must not hit while approaching the cup: the

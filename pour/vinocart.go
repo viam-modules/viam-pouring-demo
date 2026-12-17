@@ -392,6 +392,17 @@ func (vc *VinoCart) setPourProgress(percent float64, known bool) {
 	vc.pourPercent, vc.pourKnown = math.Max(0, math.Min(100, percent)), known
 }
 
+// setStatusIfChanged sets the status only when it differs, so a status
+// re-asserted on every poll is logged once.
+func (vc *VinoCart) setStatusIfChanged(s string) {
+	vc.statusLock.Lock()
+	same := vc.status == s
+	vc.statusLock.Unlock()
+	if !same {
+		vc.setStatus(s)
+	}
+}
+
 func (vc *VinoCart) setStatus(s string) {
 	vc.logger.Infof("setStatus: %v", s)
 	vc.statusLock.Lock()

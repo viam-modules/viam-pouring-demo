@@ -19,6 +19,7 @@
   type StatusKey =
     | "standby"
     | "looking"
+    | "multiple"
     | "sampling"
     | "picking"
     | "prepping"
@@ -36,6 +37,7 @@
   const statusMessages: Record<StatusKey, string> = {
     standby: "Ready to pour!",
     looking: "Please place your glass in the indicated area",
+    multiple: "One glass at a time, please: remove the extra glass",
     sampling: "Measuring your glass...",
     picking: "Thank you, just a moment",
     prepping: "Preparing to pour...",
@@ -50,6 +52,7 @@
   // instead of the live camera streams.
   const demoRunningStatuses = new Set<StatusKey>([
     "looking",
+    "multiple",
     "sampling",
     "picking",
     "prepping",

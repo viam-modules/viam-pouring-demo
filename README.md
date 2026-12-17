@@ -42,6 +42,8 @@ Before every pickup the cart samples the SAM3 merged-cup camera several times in
 3. Otherwise it takes the same number of samples again, drops the samples that are more than `pickup_max_deviation_mm` from the median, and picks up at the median of the rest, as long as at least 70% of all samples agree.
 4. If half or more of the samples see no glass, there is no glass. If the samples still don't agree, it does not pick up (`cup position unstable`).
 
+Each sample's cloud is first split by its footprint on the table. Stray specks are dropped, and if exactly one glass-sized object is left, the sample is that object alone. If most samples hold two or more glass-sized objects, the cart does not pick (one may already be poured): loop mode shows the `multiple` status ("One glass at a time, please") until only one glass is left.
+
 A sample is not used for the position when it is wider than `pickup_max_width_mm` (default 1.65 × `cup_width`: a glass plus something else, such as a hand placing it, or the depth cloud still settling right after the glass is set down) or shorter than `pickup_min_height_mm` (default 0.75 × `cup_height`: only part of the glass, whose center is off). Either still counts as "something is there", so it never makes the spot look empty. The samples that agree on position must also agree on height and width within `pickup_max_shape_deviation_mm` (default 20).
 
 On the pickup path, once the samples agree, one more batch must find the glass within `pickup_max_deviation_mm` of the same place before the arm moves, and that batch's position is used. This catches a glass that was just set down. It costs one batch (about 3 seconds); set `pickup_no_confirm: true` to skip it.

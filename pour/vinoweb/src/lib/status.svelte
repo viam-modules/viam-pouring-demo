@@ -33,6 +33,7 @@
   > = {
     standby: { type: "green", icon: "checkmark--filled" },
     looking: { type: "purple", icon: "search" },
+    multiple: { type: "red", icon: "warning--filled" },
     sampling: { type: "purple", loading: true },
     picking: { type: "blue", loading: true },
     prepping: { type: "blue", loading: true },

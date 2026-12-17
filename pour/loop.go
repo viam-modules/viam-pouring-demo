@@ -170,9 +170,15 @@ func (vc *VinoCart) loopCycle(ctx context.Context, stopRequested func() bool) er
 			break
 		}
 		// Nothing has moved yet, so camera errors are retried too.
-		if errors.Is(err, errNoObjects) || errors.Is(err, errCupUnstable) {
+		switch {
+		case errors.Is(err, errMultipleCups):
+			// Tell the guest; keep watching until only one glass is left.
+			vc.logger.Infof("loop waiting for a glass: %v", err)
+			vc.setStatusIfChanged("multiple")
+		case errors.Is(err, errNoObjects), errors.Is(err, errCupUnstable):
 			vc.logger.Debugf("loop waiting for a glass: %v", err)
-		} else {
+			vc.setStatusIfChanged("looking")
+		default:
 			vc.logger.Warnf("loop waiting for a glass, camera error: %v", err)
 		}
 		if err := sleepCtx(ctx, loopPollInterval); err != nil {
@@ -209,7 +215,7 @@ func (vc *VinoCart) loopCycle(ctx context.Context, stopRequested func() bool) er
 				vc.logger.Infof("glass taken away")
 				return nil
 			}
-		case err == nil, errors.Is(err, errCupUnstable):
+		case err == nil, errors.Is(err, errCupUnstable), errors.Is(err, errMultipleCups):
 			// Still there, or a hand is reaching for it.
 			absent = 0
 		default:

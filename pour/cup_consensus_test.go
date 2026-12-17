@@ -262,3 +262,15 @@ func TestJudgeCupSamplesShapeMustAgree(t *testing.T) {
 		t.Fatalf("median height = %v, want 124.5", res.Height)
 	}
 }
+
+func TestJudgeCupSamplesMultipleGlasses(t *testing.T) {
+	two := cupObservation{Detected: true, Multiple: true, Center: r3.Vector{X: 300, Y: 290}, Width: 85, Height: 125}
+	obs := []cupObservation{two, two, seen(300, 290), two, two, two}
+	res := judgeCupSamples(obs, testLimits, true)
+	if res.Verdict == cupStable || !res.multipleGlasses() || res.Multiple != 5 {
+		t.Fatalf("two glasses: verdict = %v multiple = %d, want not stable, multiple (%v)", res.Verdict, res.Multiple, res)
+	}
+	if seen(1, 1).usable(testLimits) != true || two.usable(testLimits) {
+		t.Fatal("usable: a single glass is, two glasses are not")
+	}
+}
