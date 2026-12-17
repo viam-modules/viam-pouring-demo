@@ -91,25 +91,36 @@ func (fr *fridgeRobot) carriedBottle(bev fridge.Beverage) (*referenceframe.LinkI
 
 // allows lets the gripper touch the obstacles that stand in for the staged
 // bottle while it grips at the stage.
-func (fr *fridgeRobot) allows(spot fridge.Spot) []motionplan.CollisionSpecification {
+//
+// With withFrames, those frames (e.g. the carried bottle) may touch them
+// too: a bottle carried to the stage ends inside the box that stands for it.
+func (fr *fridgeRobot) allows(spot fridge.Spot, withFrames ...string) []motionplan.CollisionSpecification {
 	if spot.Name != fridge.Stage || len(fr.cfg.StageObstacleFrames) == 0 {
 		return nil
 	}
 	a := []motionplan.CollisionSpecificationAllowedFrameCollisions{}
-	for _, f := range fr.cfg.StageObstacleFrames {
-		a = append(a, motionplan.CollisionSpecificationAllowedFrameCollisions{Frame1: fr.gripperName(), Frame2: f})
+	for _, mover := range append([]string{fr.gripperName()}, withFrames...) {
+		for _, f := range fr.cfg.StageObstacleFrames {
+			a = append(a, motionplan.CollisionSpecificationAllowedFrameCollisions{Frame1: mover, Frame2: f})
+		}
 	}
 	return []motionplan.CollisionSpecification{{Allows: a}}
 }
 
-func (fr *fridgeRobot) free(ctx context.Context, dst *referenceframe.PoseInFrame, ws *referenceframe.WorldState, tag string) error {
+func (fr *fridgeRobot) free(ctx context.Context, dst *referenceframe.PoseInFrame, ws *referenceframe.WorldState, tag string,
+	allow ...motionplan.CollisionSpecification,
+) error {
 	SetXarmSpeedLog(ctx, fr.vc.c.FridgeArm, 50, 50, fr.vc.logger)
-	_, err := fr.vc.c.Motion.Move(ctx, motion.MoveReq{
+	req := motion.MoveReq{
 		ComponentName: fr.gripperName(),
 		Destination:   dst,
 		WorldState:    ws,
 		Extra:         planTagExtra(tag),
-	})
+	}
+	if len(allow) > 0 {
+		req.Constraints = &motionplan.Constraints{CollisionSpecification: allow}
+	}
+	_, err := fr.vc.c.Motion.Move(ctx, req)
 	if err != nil {
 		return fmt.Errorf("%s: %w", tag, err)
 	}
@@ -177,14 +188,16 @@ func (fr *fridgeRobot) Carry(ctx context.Context, to fridge.Spot, bev fridge.Bev
 	if err != nil {
 		return err
 	}
+	allow := []motionplan.CollisionSpecification{}
 	if carried != nil {
 		transforms = append(transforms, carried)
+		allow = fr.allows(to, carriedBottleName)
 	}
 	ws, err := referenceframe.NewWorldState(obstacles, transforms)
 	if err != nil {
 		return err
 	}
-	return fr.free(ctx, alongAxis(fr.cfg.HoverPoint(to, bev), to.UpAxis(), to.GripThetaDeg), ws, "fridge-carry-"+to.Name)
+	return fr.free(ctx, alongAxis(fr.cfg.HoverPoint(to, bev), to.UpAxis(), to.GripThetaDeg), ws, "fridge-carry-"+to.Name, allow...)
 }
 
 func (fr *fridgeRobot) Release(ctx context.Context, to fridge.Spot, bev fridge.Beverage) error {
