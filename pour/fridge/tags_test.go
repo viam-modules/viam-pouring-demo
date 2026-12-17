@@ -271,3 +271,40 @@ func TestTiltedFloorVino1(t *testing.T) {
 		t.Fatal(st)
 	}
 }
+
+// TestLiftClearsOtherBottles: on vino1 the 8 in walls are lower than the
+// 315 mm Saratoga necks, so the lift must clear the bottles, not just the
+// walls (2026-12-17: the bottle was carried below the neighbors' caps).
+func TestLiftClearsOtherBottles(t *testing.T) {
+	cfg := testConfig()
+	cfg.Beverages = append(cfg.Beverages, BeverageConfig{ID: "saratoga", BottleHeightMm: 315})
+	cfg.CoverTopAboveFloorMm = 134.0
+	cfg.WallTopAboveFloorMm = 203.2
+	cfg.FloorTiltDeg = 7.125
+	if err := cfg.Validate(298); err != nil {
+		t.Fatal(err)
+	}
+	obs := TileObservation{TagID: 0, Pos: Point{-372.4, -41.3, 38.753}, R: flatTag}
+	sp, _ := cfg.HoleSpot(obs, 4)
+	ax := cfg.BottleAxis()
+	// highest top among the tile's holes for a 315 mm bottle
+	top := -1e9
+	for h := 1; h <= 4; h++ {
+		s, _ := cfg.HoleSpot(obs, h)
+		top = math.Max(top, s.Base.Add(ax.Scale(315)).Z)
+	}
+	if !near(sp.ClearZ, top) {
+		t.Fatalf("clear %.1f, want tallest top %.1f", sp.ClearZ, top)
+	}
+	walls := obs.Pos.Z - 134.0 + 203.2
+	if sp.ClearZ <= walls {
+		t.Fatal("bottle tops should be higher than the walls here")
+	}
+	// Lifting Martha's (300) to the hover point puts its base 20 mm above that.
+	bev := Beverage{BottleHeightMm: 300}
+	h := cfg.HoverPoint(sp, bev)
+	lifted := sp.Base.Add(h.sub(cfg.GripPoint(sp, bev)))
+	if lifted.Z < top+20-1e-6 {
+		t.Fatalf("lifted base %.1f, want >= %.1f", lifted.Z, top+20)
+	}
+}

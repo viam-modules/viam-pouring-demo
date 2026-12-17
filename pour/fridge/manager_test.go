@@ -584,15 +584,16 @@ func TestHoverPoint(t *testing.T) {
 	if g := cfg.GripPoint(spot, bev); !near(g.Z, 298-35) {
 		t.Fatal(g)
 	}
-	// Base must clear the cover (165.1) by 20: 185.1 + 298 - 35 = 448.1,
-	// above the plain approach (263 + 120 = 383).
-	if h := cfg.HoverPoint(spot, bev); !near(h.Z, 165.1+20+298-35) {
+	// Base must clear the tallest configured bottle's top (water, 250 mm;
+	// higher than the 165.1 mm cover) by 20: 270 + 298 - 35 = 533, above
+	// the plain approach (263 + 120 = 383).
+	if h := cfg.HoverPoint(spot, bev); !near(h.Z, 250+20+298-35) {
 		t.Fatal(h)
 	}
-	// Fridge walls 250 high: clear those instead.
-	cfg.WallTopAboveFloorMm = 250
+	// Fridge walls 300 high: clear those instead.
+	cfg.WallTopAboveFloorMm = 300
 	spot, _ = cfg.HoleSpot(obs, 1)
-	if h := cfg.HoverPoint(spot, bev); !near(h.Z, 250+20+298-35) {
+	if h := cfg.HoverPoint(spot, bev); !near(h.Z, 300+20+298-35) {
 		t.Fatal(h)
 	}
 	cfg.MinCarryBaseZ = 400

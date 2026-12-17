@@ -152,6 +152,18 @@ type Config struct {
 	// StateFile overrides where state is saved. By default it is
 	// $VIAM_MODULE_DATA/fridge-state.json.
 	StateFile string `json:"state_file,omitempty"`
+
+	// defaultBottleHeight is the cart's bottle_height, set by Validate.
+	defaultBottleHeight float64
+}
+
+// tallestBottle is the tallest configured bottle, in mm.
+func (c *Config) tallestBottle() float64 {
+	h := 0.0
+	for _, b := range c.Beverages {
+		h = math.Max(h, orDefault(b.BottleHeightMm, c.defaultBottleHeight))
+	}
+	return h
 }
 
 // BeverageConfig is one drink option.
@@ -310,6 +322,7 @@ func (c *Config) isSlot(name string) bool {
 // Validate checks the config. defaultBottleHeight is the cart's
 // bottle_height.
 func (c *Config) Validate(defaultBottleHeight float64) error {
+	c.defaultBottleHeight = defaultBottleHeight
 	if len(c.Beverages) == 0 {
 		return fmt.Errorf("fridge: need at least one beverage")
 	}
@@ -654,20 +667,32 @@ func (c *Config) HoleSpot(obs TileObservation, hole int) (Spot, error) {
 	if hole < 1 || hole > len(offs) {
 		return Spot{}, fmt.Errorf("tile %d has no hole %d", obs.TagID, hole)
 	}
-	o := offs[hole-1]
 	fx, fy := flatAxes(obs.R)
 	ax := c.BottleAxis()
 	// The tile's axes: the tag's heading, tilted into the floor's plane.
 	inPlane := func(v Point) Point { return v.sub(ax.scale(v.dot(ax))).unit() }
 	x, y := inPlane(vec(fx)), inPlane(vec(fy))
-	// The hole center on the cover, then down the axis to the floor.
-	base := obs.Pos.add(x.scale(o.X)).add(y.scale(o.Y)).sub(ax.scale(c.CoverTopAboveFloorMm))
+	correction := Point{}
 	if t, ok := c.Tile(obs.TagID); ok {
-		base = base.add(t.CorrectionMm)
+		correction = t.CorrectionMm
 	}
+	// A hole's center on the cover, then down the axis to the floor.
+	baseOf := func(o XY) Point {
+		return obs.Pos.add(x.scale(o.X)).add(y.scale(o.Y)).sub(ax.scale(c.CoverTopAboveFloorMm)).add(correction)
+	}
+	base := baseOf(offs[hole-1])
+
+	// Before it is carried, a bottle is lifted until its base clears the
+	// cover, the walls, and the top of the tallest bottle that could stand
+	// in this tile's highest hole (on a sloped floor, the uphill side).
 	clear := obs.Pos.Z
 	if c.WallTopAboveFloorMm > 0 {
 		clear = math.Max(clear, obs.Pos.Z-c.CoverTopAboveFloorMm+c.WallTopAboveFloorMm)
+	}
+	if tall := c.tallestBottle(); tall > 0 {
+		for _, o := range offs {
+			clear = math.Max(clear, baseOf(o).add(ax.scale(tall)).Z)
+		}
 	}
 	return Spot{
 		Name:         HoleName(obs.TagID, hole),

@@ -119,7 +119,7 @@ While a move is unresolved, `reset` refuses to run, because it would set the bot
 | `stage` | Center of the staged bottle's base, in the world frame (mm). Must match where the bottle arm's saved positions grab it. |
 | `hole_offsets_mm` | Hole centers from the tag in the tag frame. Defaults to the tile SVG's four holes. |
 | `floor_tilt_deg`, `floor_tilt_azimuth_deg` | The fridge floor's measured tilt, and the direction bottles lean (downhill) in degrees from world +X toward +Y. Bottles stand perpendicular to the floor, so they are gripped and placed along their own axis with the gripper tilted to match; the gripper turns upright for the stage. The tag's own tilt reading is too noisy (±1.5°) to use, so this is configured. vino1: 7.125°, azimuth 0 (low toward +X). |
-| `wall_top_above_floor_mm` | Fridge wall height. Bottles are lifted until their base clears the higher of the cover and the walls, plus `carry_clearance_mm` (default 20). |
+| `wall_top_above_floor_mm` | Fridge wall height. Before it is carried, a bottle is lifted along its axis until its base clears the highest of: the cover, the walls, and the top of the tallest configured bottle standing in the tile's highest hole. The margin is `carry_clearance_mm` (default 20). |
 | `min_carry_base_z` | Overrides that lift height as an absolute world Z. |
 | `tag_samples`, `max_tag_tilt_deg`, `max_tag_spread_mm` | Tag reading checks. Defaults 5, 20°, 3 mm. Only the tag's position and heading place the holes (the cover is level), so tilt is only a sanity check. |
 | `tag_cache_sec` | Reuse a tile's last look for this long. Default 0, meaning once per fridge session. |
