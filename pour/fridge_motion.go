@@ -162,34 +162,37 @@ func (fr *fridgeRobot) Pick(ctx context.Context, from fridge.Spot, bev fridge.Be
 	}
 
 	// A bottle can sit off center in its hole, so a miss in the fridge is
-	// retried a little to either side. We placed the stage bottle: no retries.
+	// retried a little to either side, sliding sideways at grip height with
+	// the gripper open. We placed the stage bottle: no retries.
 	tries := []fridge.Point{{}}
 	if from.Name != fridge.Stage {
 		tries = append(tries, fr.cfg.PickRetryOffsets()...)
 	}
+	atGrip := false
+	var spot fridge.Spot
 	for i, off := range tries {
-		spot := from
+		spot = from
 		spot.Base = spot.Base.Add(off)
 		suffix := from.Name
 		if i > 0 {
 			suffix = fmt.Sprintf("%s-retry%d", from.Name, i)
 			fr.vc.logger.Infof("fridge: missed %q at %s; retrying %+.0f mm in x", bev.ID, from.Name, off.X)
 		}
-		hover := alongAxis(fr.cfg.HoverPoint(spot, bev), spot.UpAxis(), spot.GripThetaDeg)
 		grip := alongAxis(fr.cfg.GripPoint(spot, bev), spot.UpAxis(), spot.GripThetaDeg)
-		if i > 0 {
-			if err := fr.straight(ctx, spot, hover, "fridge-pick-shift-"+suffix); err != nil {
-				return err
-			}
+		name := "fridge-pick-descend-" + suffix
+		if atGrip {
+			name = "fridge-pick-shift-" + suffix
 		}
-		if err := fr.straight(ctx, spot, grip, "fridge-pick-descend-"+suffix); err != nil {
+		if err := fr.straight(ctx, spot, grip, name); err != nil {
 			return err
 		}
+		atGrip = true
 		got, err := fr.grabbed(ctx)
 		if err != nil {
 			return err
 		}
 		if got {
+			hover := alongAxis(fr.cfg.HoverPoint(spot, bev), spot.UpAxis(), spot.GripThetaDeg)
 			if err := fr.straight(ctx, spot, hover, "fridge-pick-lift-"+suffix); err != nil {
 				return err
 			}
@@ -203,14 +206,16 @@ func (fr *fridgeRobot) Pick(ctx context.Context, from fridge.Spot, bev fridge.Be
 				return nil
 			}
 			fr.vc.logger.Warnf("fridge: %q slipped out of the gripper lifting from %s", bev.ID, from.Name)
+			atGrip = false // up at hover; the next try descends again
 		}
 		if err := fr.vc.c.FridgeGripper.Open(ctx, nil); err != nil {
 			return err
 		}
-		if !got {
-			if err := fr.straight(ctx, spot, hover, "fridge-pick-empty-retreat-"+suffix); err != nil {
-				return err
-			}
+	}
+	if atGrip {
+		hover := alongAxis(fr.cfg.HoverPoint(spot, bev), spot.UpAxis(), spot.GripThetaDeg)
+		if err := fr.straight(ctx, spot, hover, "fridge-pick-empty-retreat-"+from.Name); err != nil {
+			return err
 		}
 	}
 	return fmt.Errorf("at %s after %d tries: %w", from.Name, len(tries), fridge.ErrNothingGrabbed)
