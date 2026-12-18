@@ -415,6 +415,55 @@ func (fr *fridgeRobot) stopperPose(p fridge.Point) *referenceframe.PoseInFrame {
 
 var holderSpot = fridge.Spot{Name: "stopper-holder"}
 
+func (fr *fridgeRobot) Align(ctx context.Context, bev fridge.Beverage, thetasDeg []float64) error {
+	lift := fr.cfg.Stopper.AlignLift()
+	for i, th := range thetasDeg {
+		spot := fr.cfg.StageSpot()
+		spot.GripThetaDeg = th
+		grip := fr.cfg.GripPoint(spot, bev)
+		hover := fr.cfg.HoverPoint(spot, bev)
+		tag := fmt.Sprintf("align%d", i+1)
+
+		if err := fr.vc.c.FridgeGripper.Open(ctx, nil); err != nil {
+			return err
+		}
+		if err := fr.travel(ctx, alongAxis(hover, fridge.Up, th), nil, "fridge-"+tag+"-approach"); err != nil {
+			return err
+		}
+		if err := fr.straight(ctx, spot, alongAxis(grip, fridge.Up, th), "fridge-"+tag+"-descend"); err != nil {
+			return err
+		}
+		// Closing centres the neck between the fingers.
+		got, err := fr.grabbed(ctx)
+		if err != nil {
+			return err
+		}
+		if !got {
+			_ = fr.vc.c.FridgeGripper.Open(ctx, nil)
+			upErr := fr.straight(ctx, spot, alongAxis(hover, fridge.Up, th), "fridge-"+tag+"-empty-retreat")
+			return errors.Join(errors.New("no bottle on the stage to centre"), upErr)
+		}
+		// Off the stage and back down, slowly, so it settles where the
+		// fingers put it.
+		if err := fr.straightSpeed(ctx, spot, alongAxis(grip.Add(fridge.Up.Scale(lift)), fridge.Up, th), "fridge-"+tag+"-lift", 10); err != nil {
+			return err
+		}
+		if err := fr.straightSpeed(ctx, spot, alongAxis(grip, fridge.Up, th), "fridge-"+tag+"-set-down", 8); err != nil {
+			return err
+		}
+		if err := fr.vc.c.FridgeGripper.Open(ctx, nil); err != nil {
+			return err
+		}
+		if !sleepCtx(ctx, 300*time.Millisecond) {
+			return ctx.Err()
+		}
+		if err := fr.straight(ctx, spot, alongAxis(hover, fridge.Up, th), "fridge-"+tag+"-retreat"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (fr *fridgeRobot) Uncork(ctx context.Context, bev fridge.Beverage) error {
 	sc := fr.cfg.Stopper
 	stage := fr.cfg.StageSpot()

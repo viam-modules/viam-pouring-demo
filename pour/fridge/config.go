@@ -251,6 +251,14 @@ type StopperConfig struct {
 	// HoverMm is how far above a grip point moves to and from it start and
 	// end (straight down and up from there). Default 80.
 	HoverMm float64 `json:"hover_mm,omitempty"`
+	// NoAlign turns off centring the bottle before the stopper comes off
+	// or goes back on. Centring grips the neck at 90 degrees to the last
+	// grip that set it down (the gripper centres it along its fingers),
+	// lifts it AlignLiftMm and sets it back down, so the neck ends up right
+	// under the stage position.
+	NoAlign bool `json:"no_align,omitempty"`
+	// AlignLiftMm is how far a centring grip lifts the bottle. Default 10.
+	AlignLiftMm float64 `json:"align_lift_mm,omitempty"`
 	// HolderSizeMm is the holder's footprint and height for collision
 	// checking by the other arm (box from the stage surface up to just
 	// below Holder). Default 70 x 70.
@@ -258,6 +266,9 @@ type StopperConfig struct {
 }
 
 func (s *StopperConfig) gripAbove() float64 { return orDefault(s.GripAboveBottleMm, 12) }
+
+// AlignLift is how far a centring grip lifts the bottle, mm.
+func (s *StopperConfig) AlignLift() float64 { return orDefault(s.AlignLiftMm, 10) }
 
 // Pull is the extraction pull, mm.
 func (s *StopperConfig) Pull() float64 { return orDefault(s.PullMm, 50) }

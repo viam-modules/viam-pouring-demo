@@ -74,6 +74,11 @@ type State struct {
 	// for pouring); it goes back on before the bottle leaves the stage.
 	StopperOff bool `json:"stopper_off,omitempty"`
 
+	// StageThetaDeg is the gripper angle the staged bottle was last set down
+	// with by the fridge arm (it is centred along that grip). Nil when
+	// unknown: set down by hand or by the other arm.
+	StageThetaDeg *float64 `json:"stage_theta_deg,omitempty"`
+
 	// AdminMove is an operator's request (admin page) to move one bottle:
 	// from a hole to the stage, or from the stage to an empty hole.
 	AdminMove *AdminMove `json:"admin_move,omitempty"`
@@ -105,6 +110,10 @@ func (s *State) clone() *State {
 	if s.Transit != nil {
 		t := *s.Transit
 		c.Transit = &t
+	}
+	if s.StageThetaDeg != nil {
+		v := *s.StageThetaDeg
+		c.StageThetaDeg = &v
 	}
 	if s.AdminMove != nil {
 		a := *s.AdminMove

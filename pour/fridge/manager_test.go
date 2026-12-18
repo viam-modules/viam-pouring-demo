@@ -30,6 +30,7 @@ type fakeRobot struct {
 	uncorkErr   error
 	recorkErr   error
 	tagR        *[3][3]float64
+	alignErr    error
 }
 
 func (r *fakeRobot) Pick(ctx context.Context, from Spot, bev Beverage, others []Occupied) error {
@@ -61,6 +62,11 @@ func (r *fakeRobot) Release(ctx context.Context, to Spot, bev Beverage, others [
 func (r *fakeRobot) Raise(ctx context.Context, s Spot, bev Beverage) error {
 	r.calls = append(r.calls, "raise:"+s.Name)
 	return r.raiseErr
+}
+
+func (r *fakeRobot) Align(ctx context.Context, bev Beverage, thetas []float64) error {
+	r.calls = append(r.calls, fmt.Sprintf("align %s %v", bev.ID, thetas))
+	return r.alignErr
 }
 
 func (r *fakeRobot) Uncork(ctx context.Context, bev Beverage) error {
@@ -907,11 +913,12 @@ func TestUncorkAndRecorkBeforeLeavingStage(t *testing.T) {
 	if err := m.Uncork(context.Background(), r); err != nil {
 		t.Fatal(err)
 	}
-	if !m.Snapshot().StopperOff || len(r.calls) != 1 || r.calls[0] != "uncork "+staged {
+	// Centred first, then uncorked.
+	if !m.Snapshot().StopperOff || len(r.calls) != 2 || !strings.HasPrefix(r.calls[0], "align ") || r.calls[1] != "uncork "+staged {
 		t.Fatalf("%v %+v", r.calls, m.Snapshot())
 	}
 	// Uncorking again does nothing.
-	if err := m.Uncork(context.Background(), r); err != nil || len(r.calls) != 1 {
+	if err := m.Uncork(context.Background(), r); err != nil || len(r.calls) != 2 {
 		t.Fatalf("%v %v", err, r.calls)
 	}
 	// A swap puts the stopper back on before the bottle moves.
@@ -922,8 +929,8 @@ func TestUncorkAndRecorkBeforeLeavingStage(t *testing.T) {
 	if _, err := m.Step(context.Background(), r); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.calls) == 0 || r.calls[0] != "recork "+staged {
-		t.Fatalf("recork must come first: %v", r.calls)
+	if len(r.calls) < 2 || !strings.HasPrefix(r.calls[0], "align ") || r.calls[1] != "recork "+staged {
+		t.Fatalf("centre and recork must come first: %v", r.calls)
 	}
 	if m.Snapshot().StopperOff {
 		t.Fatal("stopper should be back on")
@@ -1153,5 +1160,71 @@ func TestAdminStatusGrid(t *testing.T) {
 	bad.Tiles[0].GridIndex = &nine
 	if bad.Validate(300) == nil {
 		t.Fatal("grid_index range")
+	}
+}
+
+func TestAlignBeforeUncorkAndRecork(t *testing.T) {
+	c := stopperConfig()
+	c.GripThetaDeg = 10
+	m, _ := newTestManager(t, c, filepath.Join(t.TempDir(), "s.json"))
+	r := &fakeRobot{}
+	staged := m.Snapshot().Staged()
+	// Placed by hand (config start): angle unknown, so two grips.
+	if err := m.Uncork(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) < 2 || r.calls[0] != "align "+staged+" [10 100]" || r.calls[1] != "uncork "+staged {
+		t.Fatalf("%v", r.calls)
+	}
+	// Now known (100): recork centres with one grip at 90 degrees to it.
+	r.calls = nil
+	if err := m.Recork(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) < 2 || r.calls[0] != "align "+staged+" [-170]" || r.calls[1] != "recork "+staged {
+		t.Fatalf("%v", r.calls)
+	}
+}
+
+func TestStageThetaRecordedAndForgotten(t *testing.T) {
+	c := stopperConfig()
+	c.GripThetaDeg = 10
+	m, _ := newTestManager(t, c, filepath.Join(t.TempDir(), "s.json"))
+	r := &fakeRobot{}
+	if err := m.Select("white"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Step(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if th := m.Snapshot().StageThetaDeg; th == nil || *th != 10 {
+		t.Fatalf("place angle not recorded: %v", th)
+	}
+	if got := m.AlignThetas(m.Snapshot()); len(got) != 1 || got[0] != 100 {
+		t.Fatalf("%v", got)
+	}
+	// The other arm put it back: unknown again.
+	if err := m.MarkServed(); err != nil {
+		t.Fatal(err)
+	}
+	if m.Snapshot().StageThetaDeg != nil {
+		t.Fatal("should be unknown after a pour")
+	}
+}
+
+func TestAlignFailureFaults(t *testing.T) {
+	m, _ := newTestManager(t, stopperConfig(), filepath.Join(t.TempDir(), "s.json"))
+	r := &fakeRobot{alignErr: errors.New("no grip")}
+	if err := m.Uncork(context.Background(), r); err == nil {
+		t.Fatal("expected error")
+	}
+	s := m.Snapshot()
+	if s.Fault == "" || s.StopperOff {
+		t.Fatalf("%+v", s)
+	}
+	for _, c := range r.calls {
+		if strings.HasPrefix(c, "uncork") {
+			t.Fatal("uncorked after a failed centring")
+		}
 	}
 }

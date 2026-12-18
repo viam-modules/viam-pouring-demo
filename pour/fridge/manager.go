@@ -38,6 +38,10 @@ type Robot interface {
 	ObserveTag(ctx context.Context, tile TileConfig) ([]TagSample, error)
 	// IsHolding reports whether the gripper is holding something.
 	IsHolding(ctx context.Context) (bool, error)
+	// Align centres bev on the stage: for each gripper angle in turn it
+	// grips the neck there, lifts it a little, sets it back down and lets
+	// go, leaving the gripper open and empty.
+	Align(ctx context.Context, bev Beverage, thetasDeg []float64) error
 	// Uncork lifts the stopper off bev standing at the stage and sets it in
 	// the holder, leaving the gripper open and empty.
 	Uncork(ctx context.Context, bev Beverage) error
@@ -259,6 +263,8 @@ func (m *Manager) MarkServed() error {
 			s.LastServed = s.Staged()
 			s.StagedSince = m.now()
 		}
+		// The other arm set it back down: its centring is unknown.
+		s.StageThetaDeg = nil
 		return nil
 	})
 }
@@ -618,6 +624,10 @@ func (m *Manager) finishMove(ctx context.Context, r Robot, to *Spot) error {
 	}
 	return m.commit(func(s *State) error {
 		s.Locations[t.To] = t.Beverage
+		if t.To == Stage {
+			th := toSpot.GripThetaDeg
+			s.StageThetaDeg = &th
+		}
 		s.Transit = nil
 		return nil
 	})
@@ -688,6 +698,9 @@ func (m *Manager) Uncork(ctx context.Context, r Robot) error {
 	}
 	m.setAction("uncorking")
 	defer m.setAction("")
+	if err := m.align(ctx, r, id); err != nil {
+		return err
+	}
 	m.logger.Infof("fridge: taking the stopper off %q", id)
 	if err := r.Uncork(ctx, m.bev(id)); err != nil {
 		holding, herr := r.IsHolding(ctx)
@@ -716,6 +729,9 @@ func (m *Manager) Recork(ctx context.Context, r Robot) error {
 func (m *Manager) recork(ctx context.Context, r Robot, id string) error {
 	m.setAction("recorking")
 	defer m.setAction("")
+	if err := m.align(ctx, r, id); err != nil {
+		return err
+	}
 	m.logger.Infof("fridge: putting the stopper back on %q", id)
 	if err := r.Recork(ctx, m.bev(id)); err != nil {
 		return m.fault(fmt.Sprintf("putting the stopper back on %q failed: %v; check where the stopper is, then fridge-stopper-set and fridge-clear-fault", id, err))
@@ -898,6 +914,35 @@ func (m *Manager) AdminStatus() map[string]interface{} {
 		out["transit"] = map[string]interface{}{"beverage": s.Transit.Beverage, "from": s.Transit.From, "to": s.Transit.To}
 	}
 	return out
+}
+
+// AlignThetas are the gripper angles to centre the staged bottle with: one
+// grip at 90 degrees to the grip that last set it down, or, when that is
+// unknown, two grips (the stage angle and 90 degrees to it).
+func (m *Manager) AlignThetas(s *State) []float64 {
+	if s.StageThetaDeg != nil {
+		return []float64{wrapDeg(*s.StageThetaDeg + 90)}
+	}
+	base := m.cfg.StageSpot().GripThetaDeg
+	return []float64{wrapDeg(base), wrapDeg(base + 90)}
+}
+
+// align centres the staged bottle before its stopper is handled.
+func (m *Manager) align(ctx context.Context, r Robot, id string) error {
+	if m.cfg.Stopper == nil || m.cfg.Stopper.NoAlign {
+		return nil
+	}
+	thetas := m.AlignThetas(m.Snapshot())
+	m.logger.Infof("fridge: centring %q on the stage (grips at %v deg)", id, thetas)
+	if err := r.Align(ctx, m.bev(id), thetas); err != nil {
+		holding, herr := r.IsHolding(ctx)
+		if herr != nil || holding {
+			return m.fault(fmt.Sprintf("centring %q on the stage failed (%v) with the bottle gripped", id, err))
+		}
+		return m.fault(fmt.Sprintf("centring %q on the stage failed: %v; check the bottle, then fridge-clear-fault", id, err))
+	}
+	last := thetas[len(thetas)-1]
+	return m.commit(func(s *State) error { s.StageThetaDeg = &last; return nil })
 }
 
 // SetStopperOff records by hand whether the staged bottle's stopper is in
@@ -1085,6 +1130,7 @@ func (m *Manager) SetLocation(name, id string) error {
 			s.StagedFrom = ""
 			// A bottle set on the stage by hand wears its stopper.
 			s.StopperOff = false
+			s.StageThetaDeg = nil
 			if id == "" {
 				s.StagedSince = time.Time{}
 			} else {
