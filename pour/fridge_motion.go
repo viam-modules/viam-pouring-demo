@@ -356,8 +356,12 @@ func (fr *fridgeRobot) Release(ctx context.Context, to fridge.Spot, bev fridge.B
 		}
 	}
 	// Down the bottle's axis to just above resting height, the last part
-	// slowly so the bottle is set down rather than dropped.
+	// slowly so the bottle is set down rather than dropped. On the stage the
+	// release point is shifted so the bottle settles on the stage point.
 	g := fr.cfg.GripPoint(to, bev).Add(to.UpAxis().Scale(fr.cfg.PlaceDropAt(to)))
+	if to.Name == fridge.Stage {
+		g = g.Add(fr.cfg.StagePlaceOffset())
+	}
 	place := alongAxis(g, to.UpAxis(), to.GripThetaDeg)
 	if slow := fr.cfg.SlowPlace(); slow > 0 {
 		above := alongAxis(g.Add(to.UpAxis().Scale(slow)), to.UpAxis(), to.GripThetaDeg)
@@ -448,7 +452,8 @@ func (fr *fridgeRobot) Align(ctx context.Context, bev fridge.Beverage, thetasDeg
 		if err := fr.straightSpeed(ctx, spot, alongAxis(grip.Add(fridge.Up.Scale(lift)), fridge.Up, th), "fridge-"+tag+"-lift", 10); err != nil {
 			return err
 		}
-		if err := fr.straightSpeed(ctx, spot, alongAxis(grip, fridge.Up, th), "fridge-"+tag+"-set-down", 8); err != nil {
+		down := grip.Add(fr.cfg.StagePlaceOffset())
+		if err := fr.straightSpeed(ctx, spot, alongAxis(down, fridge.Up, th), "fridge-"+tag+"-set-down", 8); err != nil {
 			return err
 		}
 		if err := fr.vc.c.FridgeGripper.Open(ctx, nil); err != nil {

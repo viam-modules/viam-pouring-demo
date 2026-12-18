@@ -344,6 +344,17 @@ type StageConfig struct {
 	// Beverage is what is staged the first time the module runs.
 	Beverage     string   `json:"beverage,omitempty"`
 	GripThetaDeg *float64 `json:"grip_theta_deg,omitempty"`
+	// PlaceOffsetMm is where the gripper lets a bottle go on the stage,
+	// relative to X, Y: a bottle set down here shifts as it settles (the
+	// table flexes under the arm), so it is released this far the other way
+	// and comes to rest on the stage point, where picks and the stopper
+	// moves aim. Z is ignored.
+	PlaceOffsetMm Point `json:"place_offset_mm,omitempty"`
+}
+
+// StagePlaceOffset is the horizontal shift of a release on the stage.
+func (c *Config) StagePlaceOffset() Point {
+	return Point{X: c.Stage.PlaceOffsetMm.X, Y: c.Stage.PlaceOffsetMm.Y}
 }
 
 // XY is a 2D offset in mm.
