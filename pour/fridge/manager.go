@@ -919,12 +919,26 @@ func (m *Manager) AdminStatus() map[string]interface{} {
 // AlignThetas are the gripper angles to centre the staged bottle with: one
 // grip at 90 degrees to the grip that last set it down, or, when that is
 // unknown, two grips (the stage angle and 90 degrees to it).
+//
+// The two fingers are symmetric, so an angle and the same angle + 180
+// centre the bottle the same way; each angle is folded to within 90
+// degrees of the stage's own gripper angle, keeping the wrist out of
+// awkward turns (at 180 it can run into the arm's cable).
 func (m *Manager) AlignThetas(s *State) []float64 {
-	if s.StageThetaDeg != nil {
-		return []float64{wrapDeg(*s.StageThetaDeg + 90)}
-	}
 	base := m.cfg.StageSpot().GripThetaDeg
-	return []float64{wrapDeg(base), wrapDeg(base + 90)}
+	fold := func(th float64) float64 {
+		d := wrapDeg(th - base)
+		if d > 90 {
+			d -= 180
+		} else if d <= -90 {
+			d += 180
+		}
+		return wrapDeg(base + d)
+	}
+	if s.StageThetaDeg != nil {
+		return []float64{fold(*s.StageThetaDeg + 90)}
+	}
+	return []float64{fold(base), fold(base + 90)}
 }
 
 // align centres the staged bottle before its stopper is handled.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1181,7 +1182,7 @@ func TestAlignBeforeUncorkAndRecork(t *testing.T) {
 	if err := m.Recork(context.Background(), r); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.calls) < 2 || r.calls[0] != "align "+staged+" [-170]" || r.calls[1] != "recork "+staged {
+	if len(r.calls) < 2 || r.calls[0] != "align "+staged+" [10]" || r.calls[1] != "recork "+staged {
 		t.Fatalf("%v", r.calls)
 	}
 }
@@ -1226,5 +1227,27 @@ func TestAlignFailureFaults(t *testing.T) {
 		if strings.HasPrefix(c, "uncork") {
 			t.Fatal("uncorked after a failed centring")
 		}
+	}
+}
+
+func TestAlignThetasStayNearStageAngle(t *testing.T) {
+	c := stopperConfig()
+	c.GripThetaDeg = 0
+	m, _ := newTestManager(t, c, filepath.Join(t.TempDir(), "s.json"))
+	for _, tc := range []struct{ last, want float64 }{
+		{0, 90}, {90, 0}, {180, 90}, {-90, 0}, {45, -45}, {135, 45}, {-170, -80},
+	} {
+		last := tc.last
+		got := m.AlignThetas(&State{StageThetaDeg: &last})
+		if len(got) != 1 || math.Abs(got[0]-tc.want) > 1e-9 {
+			t.Fatalf("after %v: got %v, want %v", tc.last, got, tc.want)
+		}
+		if math.Abs(got[0]) > 90 {
+			t.Fatalf("after %v: %v is more than 90 from the stage angle", tc.last, got)
+		}
+	}
+	// Unknown: 0 and 90.
+	if got := m.AlignThetas(&State{}); len(got) != 2 || got[0] != 0 || got[1] != 90 {
+		t.Fatalf("%v", got)
 	}
 }
