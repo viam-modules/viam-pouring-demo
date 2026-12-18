@@ -90,6 +90,17 @@ func realMain() error {
 	}
 
 	cmd := flag.Arg(0)
+
+	// Keep the cart's background fridge worker (if a fridge is configured)
+	// off the arms while this command runs. full-demo-wait locks per pour.
+	if cmd != "full-demo-wait" {
+		unlock, err := vc.LockMotion(ctx)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+
 	switch cmd {
 	case "reset":
 		return vc.Reset(ctx)

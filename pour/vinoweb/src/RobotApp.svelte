@@ -1,14 +1,14 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
   import { useRobotClient } from "@viamrobotics/svelte-sdk";
-  import { GenericServiceClient, ArmClient, VisionClient } from "@viamrobotics/sdk";
+  import { GenericServiceClient, VisionClient } from "@viamrobotics/sdk";
   import { Struct } from "@bufbuild/protobuf";
   import MainContent from "./lib/MainContent.svelte";
   import Status from "./lib/status.svelte";
-  import type { SegmentedObject, Joint } from "./lib/types.js";
-  import { parseVisionCupObjects } from "./lib/parseVisionCups.js";
+  import BeverageMenu from "./lib/BeverageMenu.svelte";
+  import type { FridgeStatus } from "./lib/types.js";
+  import AdminTray from "./lib/AdminTray.svelte";
 
-  const CUP_VISION_SERVICE = "cup-detection";
 
   type StatusKey =
     | "standby"
@@ -18,13 +18,13 @@
     | "pouring"
     | "placing"
     | "waiting"
-    | "manual mode";
+    | "manual mode"
+    | "swapping"
+    | "returning"
+    | "recovering";
   let status: StatusKey = $state("standby") as StatusKey;
 
-  let objectCount = $state(0);
-  let segmentedObjects: SegmentedObject[] = $state([]);
-  let cupHeightMm = $state(0);
-  let cupWidthMm = $state(0);
+  let adminOpen = $state(false);
 
   const statusMessages: Record<StatusKey, string> = {
     standby: "Ready to pour!",
@@ -35,7 +35,29 @@
     placing: "Placing glass down",
     waiting: "Please enjoy!",
     "manual mode": "Manual mode active",
+    swapping: "Getting your drink from the fridge...",
+    returning: "Chilling the bottle...",
+    recovering: "Recovering the fridge after a restart...",
   };
+
+  // Present only when the cart has a fridge configured.
+  let fridge: FridgeStatus | null = $state(null);
+
+  // Raw cart DoCommand for the admin tray.
+  async function cartCommand(cmd: Record<string, unknown>): Promise<any> {
+    if (!cartClient) throw new Error("not connected");
+    return (await cartClient.doCommand(Struct.fromJson(cmd as any))) as any;
+  }
+
+  async function selectBeverage(id: string) {
+    if (!cartClient) throw new Error("not connected");
+    const result = (await cartClient.doCommand(
+      Struct.fromJson({ "select-beverage": id })
+    )) as any;
+    if (result && typeof result === "object" && result.fridge) {
+      fridge = result.fridge as FridgeStatus;
+    }
+  }
 
   // Statuses where the pouring demo is actively running. In any other status
   // (standby, waiting, manual mode) we show the SAM segmenter still images
@@ -60,12 +82,6 @@
     return () => window.removeEventListener("keydown", handleKeydown);
   });
 
-  function* jointGenerator() {
-    for (let index = 0; index < 6; index++) yield { index, position: 0 } as Joint;
-  }
-  const initialJoints = Array.from(jointGenerator()) as Joint[];
-  let leftJoints = $state([...initialJoints]);
-  let rightJoints = $state([...initialJoints]);
 
   // SAM still-image URLs for left/right camera panes
   let stillImageUrls = $state<[string | null, string | null]>([null, null]);
@@ -99,18 +115,9 @@
 
   const robotClientStore = useRobotClient(() => "xxx");
   let cartClient: GenericServiceClient | null = null;
-  let cupVisionClient: VisionClient | null = null;
   let pollingHandle: ReturnType<typeof setInterval> | null = null;
   let pollingInterval = 250;
-  let cupDetailLastFetch = 0;
-  // Must be slower than a cold dual merge. Faster polling without an in-flight
-  // guard stacks GetObjectPointClouds until the robot hits the 100 concurrent
-  // request limit and starves Touch/FindCups.
-  const cupDetailRefreshMs = 2000;
-  let cupDetailInFlight = false;
 
-  let leftArm: ArmClient | null = null;
-  let rightArm: ArmClient | null = null;
 
   // -- Vision (sam3 segmenters for still-image standby view) ---
   let visionClients: (VisionClient | null)[] = [null, null];
@@ -187,10 +194,7 @@
     if (!robotClientStore) return;
     const robotClient = robotClientStore.current;
     if (robotClient && !pollingHandle) {
-      if (!leftArm) leftArm = new ArmClient(robotClient, "left-arm");
-      if (!rightArm) rightArm = new ArmClient(robotClient, "right-arm");
       if (!cartClient) cartClient = new GenericServiceClient(robotClient, "cart");
-      if (!cupVisionClient) cupVisionClient = new VisionClient(robotClient, CUP_VISION_SERVICE);
       for (let i = 0; i < visionServiceNames.length; i++) {
         if (!visionClients[i]) {
           visionClients[i] = new VisionClient(
@@ -218,35 +222,10 @@
               const s = r.status;
               if ((Object.keys(statusMessages) as StatusKey[]).includes(s as StatusKey)) status = s as StatusKey;
             }
+            fridge = r.fridge && typeof r.fridge === "object" ? (r.fridge as FridgeStatus) : null;
           }
         } catch (_) {}
 
-        // Pause heavy PCD polling while Touch/demo owns the merge camera.
-        if (
-          showStillImages(status) &&
-          !cupDetailInFlight &&
-          Date.now() - cupDetailLastFetch >= cupDetailRefreshMs
-        ) {
-          cupDetailInFlight = true;
-          cupDetailLastFetch = Date.now();
-          try {
-            const objects = await cupVisionClient!.getObjectPointClouds("");
-            const parsed = parseVisionCupObjects(objects);
-            cupHeightMm = parsed.summary.cupHeightMm;
-            cupWidthMm = parsed.summary.cupWidthMm;
-            objectCount = parsed.summary.objectCount;
-
-            segmentedObjects = parsed.cups.length === 0 ? [] : [parsed.cups[0]];
-          } catch (_) {
-          } finally {
-            cupDetailInFlight = false;
-          }
-        }
-
-        if (leftArm && rightArm) {
-          try { const lj = await leftArm.getJointPositions(); leftJoints = lj.values.map((position, index) => ({ index, position })); } catch (_) {}
-          try { const rj = await rightArm.getJointPositions(); rightJoints = rj.values.map((position, index) => ({ index, position })); } catch (_) {}
-        }
       }, pollingInterval);
     }
 
@@ -282,22 +261,31 @@
 </script>
 
 <div class="app-container">
+  <!-- Left column: left clear so the background's marketing shows. -->
   <aside class="sidebar"></aside>
   <MainContent
-    {segmentedObjects}
-    {leftJoints}
-    {rightJoints}
     {status}
-    {cupHeightMm}
-    {cupWidthMm}
     leftStillImageUrl={stillImageUrls[0]}
     rightStillImageUrl={stillImageUrls[1]}
   >
     {#snippet statusBar()}
-      <Status message={statusMessages[status]} {objectCount} />
+      <Status
+        message={statusMessages[status]}
+        {status}
+        onAdmin={fridge ? () => (adminOpen = true) : undefined}
+      />
+    {/snippet}
+    {#snippet menu()}
+      {#if fridge}
+        <BeverageMenu {fridge} onSelect={selectBeverage} />
+      {/if}
     {/snippet}
   </MainContent>
 </div>
+
+{#if adminOpen}
+  <AdminTray command={cartCommand} onClose={() => (adminOpen = false)} />
+{/if}
 
 <style>
   .app-container {
