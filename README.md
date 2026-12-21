@@ -39,9 +39,64 @@ When this module is first installed or updated on a machine, Viam runs `first_ru
 
 - Ensures GDM is installed and enabled for graphical login (`ubuntu-desktop` + `gdm3` if missing; otherwise `systemctl enable gdm` and `graphical.target`)
 - Configures the display to stay on: disables screen blanking, idle suspend, and sleep targets
+- Logs the `viam` user in automatically at boot (GDM auto-login)
+- Installs a kiosk browser service that opens the frontend at `http://localhost:9999` in Firefox kiosk mode and restarts Firefox whenever it exits
+- Keeps the desktop off the NVIDIA card when the monitor is plugged into another GPU
 - Installs `libnlopt0` (required dependency)
 
 This is intended for the dedicated wine cart with a touch screen. On macOS the script skips Linux-only steps.
+
+Auto-login, the kiosk browser, and the NVIDIA change all take effect at the next reboot. The script never restarts GDM, starts a browser, or unloads a driver in the running session. If one of these three steps fails, the script logs a warning and continues, so they cannot block the module from loading.
+
+### Auto-login and the kiosk browser
+
+The script sets `AutomaticLoginEnable=true` and `AutomaticLogin=viam` in the `[daemon]` section of `/etc/gdm3/custom.conf`, and installs `/etc/systemd/user/vino-kiosk.service`, enabled for `graphical-session.target`. The service:
+
+- runs only for the kiosk user (`ConditionUser=`), so it stays out of the GDM login screen's own session
+- waits until the frontend port accepts connections, then runs `firefox --kiosk http://localhost:9999`
+- has `Restart=always`, so a crashed or closed browser comes back within a few seconds
+
+To reload the screen by hand or from another service:
+
+```bash
+systemctl --user restart vino-kiosk.service
+```
+
+It also writes `/etc/firefox/policies/policies.json` to turn off Firefox's first-run, default-browser, and restore-session pages, which would otherwise cover the frontend. If that file already exists with other content, the script leaves it alone and logs a warning.
+
+Auto-login means anyone who powers on the cart gets a desktop session as `viam` without a password. That is the point of a kiosk, but do not enable it on a machine that holds anything you would not show on the cart's screen.
+
+| Environment variable | Default | Effect |
+| --- | --- | --- |
+| `VINO_KIOSK_USER` | `viam` | User to log in and run the browser as |
+| `VINO_KIOSK_URL` | `http://localhost:9999` | Page the kiosk browser opens |
+| `VINO_SKIP_KIOSK_BROWSER` | unset | Set to `1` to skip auto-login and the kiosk browser |
+| `VINO_SKIP_GPU_ISOLATION` | unset | Set to `1` to skip the NVIDIA change below |
+
+Set these in the module's `env` in the machine config.
+
+### Keeping the desktop off the NVIDIA card
+
+The carts have two GPUs: the monitor is plugged into the integrated GPU, and the NVIDIA card is there for CUDA. By default the desktop opens the NVIDIA card anyway. When that card fails with `Xid 79` ("GPU has fallen off the bus"), the desktop processes holding it hang inside the kernel: the screen freezes, the driver cannot be unloaded, and a normal reboot hangs at shutdown, so the cart needs a power cycle.
+
+When an NVIDIA GPU is present and every connected monitor is on a different GPU, the script writes `/etc/modprobe.d/vino-nvidia-compute-only.conf`:
+
+```
+install nvidia_drm /bin/false
+install nvidia_modeset /bin/false
+```
+
+This stops the NVIDIA display modules from loading. CUDA needs only `nvidia` and `nvidia_uvm`, which are untouched. If the initramfs carries `nvidia-drm`, the script rebuilds it with `update-initramfs -u`.
+
+The script skips this step when a monitor is plugged into the NVIDIA card, when it cannot see any connected monitor, or when there is no NVIDIA GPU.
+
+To undo it:
+
+```bash
+sudo rm /etc/modprobe.d/vino-nvidia-compute-only.conf
+sudo update-initramfs -u
+sudo reboot
+```
 
 ### Prerequisites
 
@@ -71,6 +126,25 @@ systemctl is-enabled sleep.target
 # expected: masked
 ```
 
+After the reboot that follows first run:
+
+```bash
+loginctl list-sessions
+# expected: a seat0 session for viam, with no one having typed a password
+
+systemctl --user status vino-kiosk.service
+# expected: active (running), Firefox showing the frontend
+
+lsmod | grep nvidia
+# expected: nvidia and nvidia_uvm only; no nvidia_drm or nvidia_modeset
+
+sudo lsof /dev/nvidia* 2>/dev/null | awk 'NR > 1 {print $1}' | sort -u
+# expected: no Xorg, gnome-shell, Xwayland or firefox in the list
+
+nvidia-smi
+# expected: the GPU is listed and the sam3 module is the only process on it
+```
+
 ### If the screen still goes black
 
 Distinguish timeout from a GDM crash:
@@ -80,6 +154,15 @@ journalctl -u gdm -b --no-pager | tail -50
 ```
 
 If logs show segfaults, OOM, or GPU errors, that is a driver/hardware issue — idle-delay settings will not fix it.
+
+### Testing the script
+
+`tests/first_run_test.sh` runs the GPU, auto-login, and kiosk browser steps against a scratch directory instead of the real `/sys` and `/etc`:
+
+```bash
+bash tests/first_run_test.sh
+shellcheck -x first_run.sh tests/first_run_test.sh
+```
 
 ### Re-run first run
 
