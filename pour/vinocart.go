@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/png"
 	"io/fs"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -139,15 +140,7 @@ func NewVinoCart(ctx context.Context, conf *Config, c *Pour1Components, client r
 
 	vc.pourExtraFrames = []*referenceframe.LinkInFrame{vc.bottleTop}
 
-	if conf.Loop {
-		vc.status = "starting"
-		vc.loopWaitGroup.Add(1)
-		cancelCtx, cancel := context.WithCancel(context.Background())
-		vc.loopCancel = cancel
-		go vc.run(cancelCtx)
-	} else {
-		vc.status = "manual mode"
-	}
+	vc.status = "manual mode"
 
 	realFS, err := fs.Sub(vinowebStaticFS, "vinoweb/dist")
 	if err != nil {
@@ -165,6 +158,14 @@ func NewVinoCart(ctx context.Context, conf *Config, c *Pour1Components, client r
 			vc.logger.Errorf("web server on %s stopped: %v", vc.server.Addr, err)
 		}
 	}()
+
+	// Started last so a failed construction never leaves the loop running.
+	if conf.Loop {
+		vc.status = "starting"
+		if err := vc.StartLoop(); err != nil {
+			return nil, err
+		}
+	}
 
 	return vc, nil
 }
@@ -185,11 +186,28 @@ type VinoCart struct {
 	cupTop          *referenceframe.LinkInFrame
 	pourExtraFrames []*referenceframe.LinkInFrame
 
-	loopCancel    context.CancelFunc
-	loopWaitGroup sync.WaitGroup
+	loopLock sync.Mutex
+	loop     *loopRun // non-nil while the loop is running
+	loopErr  string   // why the loop last stopped on a failure
+	manual   int      // manual DoCommands in progress
 
 	statusLock sync.Mutex
 	status     string
+	// Pickup sampling progress, for the UI while status is "sampling".
+	// sampleError is set when the last attempt failed; the UI shows it under
+	// the progress ring, rolled back to 0.
+	sampleDone  int
+	sampleTotal int
+	sampleError string
+	// Pour progress for the UI while status is "pouring": the pour camera's
+	// change from its first frame as a percent of glass_pour_motion_threshold
+	// (100 once the pour is detected). pourKnown is false when the pour has
+	// no such measure (ML fullness model, pour-max).
+	pourPercent float64
+	pourKnown   bool
+
+	pickupCloudLock sync.Mutex
+	pickupCloud     *pickupCloud // the last pickup's merged sample clouds
 
 	latestPour    time.Time
 	pourInspector *pourInsepctor
@@ -203,10 +221,7 @@ func (vc *VinoCart) Name() resource.Name {
 }
 
 func (vc *VinoCart) Close(ctx context.Context) error {
-	if vc.loopCancel != nil {
-		vc.loopCancel()
-		vc.loopWaitGroup.Wait()
-	}
+	vc.killLoop()
 
 	var viamClientErr error
 	if vc.viamClient != nil {
@@ -217,20 +232,89 @@ func (vc *VinoCart) Close(ctx context.Context) error {
 }
 
 func (vc *VinoCart) Status(ctx context.Context) (map[string]interface{}, error) {
-	return map[string]interface{}{"status": vc.getStatus()}, nil
+	return vc.statusMap(), nil
+}
+
+func (vc *VinoCart) statusMap() map[string]interface{} {
+	vc.statusLock.Lock()
+	status, done, total, sampleErr := vc.status, vc.sampleDone, vc.sampleTotal, vc.sampleError
+	pourPercent, pourKnown := vc.pourPercent, vc.pourKnown
+	vc.statusLock.Unlock()
+
+	m := map[string]interface{}{
+		"status":          status,
+		"loop":            vc.loopRunning(),
+		"pickup_cloud_id": vc.pickupCloudID(),
+	}
+	if status == "sampling" {
+		m["sample"] = done
+		m["samples"] = total
+		if sampleErr != "" {
+			m["sample_error"] = sampleErr
+		}
+	}
+	if status == "pouring" && pourKnown {
+		m["pour_percent"] = pourPercent
+	}
+	if e := vc.loopError(); e != "" {
+		m["loop_error"] = e
+	}
+	return m
 }
 
 func (vc *VinoCart) DoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {
 	if cmd["status"] == true {
-		return map[string]interface{}{"status": vc.getStatus()}, nil
+		return vc.statusMap(), nil
 	}
 
 	if cmd["stop"] == true {
+		// Stop also turns the loop off so the arms don't start again by themselves.
+		vc.StopLoop()
 		return nil, multierr.Combine(vc.c.Arm.Stop(ctx, nil), vc.c.BottleArm.Stop(ctx, nil))
 	}
 
-	if vc.loopCancel != nil {
-		return nil, fmt.Errorf("in loop mode, can't do anything but get status")
+	if cmd["pickup-cloud"] == true {
+		// Read-only, so allowed while the loop runs: the UI fetches the merged
+		// samples of the last pickup when pickup_cloud_id changes.
+		return vc.pickupCloudReply(), nil
+	}
+
+	if on, ok := cmd["loop"].(bool); ok {
+		if on {
+			if err := vc.StartLoop(); err != nil {
+				return nil, err
+			}
+		} else {
+			// Exits once idle: a glass already picked up is still poured and put back.
+			vc.StopLoop()
+		}
+		return vc.statusMap(), nil
+	}
+
+	// Claims the arms for this command; fails while the loop is running.
+	release, err := vc.beginManualCommand()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	if cmd["locate-cup"] == true {
+		// Samples the cup camera without moving, to check or tune pickup sampling.
+		t, err := vc.LocateCup(ctx, false)
+		if err != nil {
+			return nil, err
+		}
+		c := t.Consensus
+		return map[string]interface{}{
+			"x":                c.Center.X,
+			"y":                c.Center.Y,
+			"z":                c.Center.Z,
+			"samples":          c.Total,
+			"detected":         c.Detected,
+			"inliers":          len(c.Inliers),
+			"spread_mm":        c.Spread,
+			"inlier_spread_mm": c.InlierSpread,
+		}, nil
 	}
 
 	defer func() {
@@ -302,21 +386,47 @@ func (vc *VinoCart) DoCommand(ctx context.Context, cmd map[string]interface{}) (
 	return nil, fmt.Errorf("need a command")
 }
 
-func (vc *VinoCart) run(ctx context.Context) {
-	defer vc.loopWaitGroup.Done()
-	for ctx.Err() == nil {
-		vc.setStatus("standby")
-		err := vc.WaitForCupAndGo(ctx)
-		if err != nil {
-			vc.logger.Errorf("go error in run: %v", err)
-		}
+func (vc *VinoCart) setSampleProgress(done, total int) {
+	vc.statusLock.Lock()
+	defer vc.statusLock.Unlock()
+	vc.sampleDone, vc.sampleTotal = done, total
+	if done > 0 {
+		vc.sampleError = "" // a new attempt has started
 	}
 }
 
-func (vc *VinoCart) getStatus() string {
+// showSampleError keeps the progress view up after a failed attempt: progress
+// back to 0 of total, and msg for the guest.
+func (vc *VinoCart) showSampleError(msg string, total int) {
+	vc.statusLock.Lock()
+	vc.sampleDone, vc.sampleTotal, vc.sampleError = 0, total, msg
+	vc.statusLock.Unlock()
+	vc.setStatusIfChanged("sampling")
+}
+
+// pickupProgressTotal is how many samples the progress view counts to.
+func (vc *VinoCart) pickupProgressTotal() int {
+	if vc.conf.PickupNoConfirm {
+		return vc.conf.pickupSamples()
+	}
+	return 2 * vc.conf.pickupSamples()
+}
+
+func (vc *VinoCart) setPourProgress(percent float64, known bool) {
 	vc.statusLock.Lock()
 	defer vc.statusLock.Unlock()
-	return vc.status
+	vc.pourPercent, vc.pourKnown = math.Max(0, math.Min(100, percent)), known
+}
+
+// setStatusIfChanged sets the status only when it differs, so a status
+// re-asserted on every poll is logged once.
+func (vc *VinoCart) setStatusIfChanged(s string) {
+	vc.statusLock.Lock()
+	same := vc.status == s
+	vc.statusLock.Unlock()
+	if !same {
+		vc.setStatus(s)
+	}
 }
 
 func (vc *VinoCart) setStatus(s string) {
@@ -324,38 +434,8 @@ func (vc *VinoCart) setStatus(s string) {
 	vc.statusLock.Lock()
 	defer vc.statusLock.Unlock()
 	vc.status = s
-}
-
-func (vc *VinoCart) WaitForCupAndGo(ctx context.Context) error {
-	for {
-		err := vc.FullDemo(ctx)
-		if err == nil {
-			break
-		}
-		if err != errNoObjects {
-			return err
-		}
-		vc.logger.Infof("got %v, looping", err)
-	}
-
-	vc.setStatus("waiting")
-
-	// need to wait till the area is clear
-	vc.logger.Infof("waiting for area to be clear")
-
-	for {
-		objects, err := vc.FindCups(ctx)
-		if err != nil {
-			return err
-		}
-
-		vc.logger.Infof("num objects while waiting: %v", len(objects))
-		for _, o := range objects {
-			vc.logger.Infof("\t objects: %v", o)
-		}
-		if len(objects) == 0 {
-			return nil
-		}
+	if s != "sampling" {
+		vc.sampleDone, vc.sampleError = 0, ""
 	}
 }
 
@@ -610,36 +690,32 @@ func (vc *VinoCart) Touch(ctx context.Context) error {
 		return err
 	}
 
-	start := time.Now()
-	objects, err := vc.FindCups(ctx)
+	// Several samples, not one: the pickup point is the median of the samples
+	// that agree (see LocateCup).
+	target, err := vc.LocateCup(ctx, true)
 	if err != nil {
 		return err
 	}
 
-	vc.logger.Infof("num objects: %v in %v", len(objects), time.Since(start))
-	for _, o := range objects {
-		vc.logger.Infof("\t objects: %v", o)
-	}
+	return vc.pickUpCup(ctx, target)
+}
 
-	if len(objects) == 0 {
-		return errNoObjects
-	}
-
-	if len(objects) > 1 {
-		return fmt.Errorf("too many objects %d", len(objects))
-	}
-
+// pickUpCup approaches and grabs the cup at target. The arms must already be
+// parked out of the way (Reset).
+func (vc *VinoCart) pickUpCup(ctx context.Context, target *cupTarget) error {
 	vc.setStatus("picking")
-
-	obj := objects[0]
+	vc.logger.Infof("picking cup at (%0.1f, %0.1f): %v", target.Center.X, target.Center.Y, target.Consensus)
 
 	// -- setup world frame
 
 	obstacles := []*referenceframe.GeometriesInFrame{}
-	// Set a label on the cup geometry to avoid "unnamedWorldStateGeometry" collisions
-	obj.Geometry.SetLabel("cup")
-	obstacles = append(obstacles, referenceframe.NewGeometriesInFrame("world", []spatialmath.Geometry{obj.Geometry}))
-	vc.logger.Infof("add cup as obstacle %v", obj.Geometry)
+	// The cup geometry is labeled "cup" to avoid "unnamedWorldStateGeometry" collisions.
+	cupGeom, err := vc.cupObstacle(target.Center)
+	if err != nil {
+		return err
+	}
+	obstacles = append(obstacles, referenceframe.NewGeometriesInFrame("world", []spatialmath.Geometry{cupGeom}))
+	vc.logger.Infof("add cup as obstacle %v", cupGeom)
 
 	worldState, err := referenceframe.NewWorldState(obstacles, nil)
 	if err != nil {
@@ -663,7 +739,7 @@ func (vc *VinoCart) Touch(ctx context.Context) error {
 	approaches := []*referenceframe.PoseInFrame{}
 
 	for _, tryO := range choices {
-		goToPose := vc.getApproachPoint(obj, 100, tryO)
+		goToPose := vc.getApproachPoint(target.Center, 100, tryO)
 		approaches = append(approaches, goToPose)
 		vc.logger.Infof("trying to move to %v", goToPose.Pose())
 
@@ -692,7 +768,7 @@ func (vc *VinoCart) Touch(ctx context.Context) error {
 
 	if vc.conf.Handoff && err != nil {
 
-		err2 := vc.handoffCupBottleToCupArm(ctx, worldState, approaches, choices, obj)
+		err2 := vc.handoffCupBottleToCupArm(ctx, approaches, choices, target, worldState)
 		if err2 == nil {
 			return nil
 		}
@@ -710,7 +786,7 @@ func (vc *VinoCart) Touch(ctx context.Context) error {
 		return err
 	}
 
-	goToPose := vc.getApproachPoint(obj, gripperToCupCenterHack, o)
+	goToPose := vc.getApproachPoint(target.Center, gripperToCupCenterHack, o)
 	vc.logger.Infof("going to move to %v", goToPose)
 
 	err = moveWithLinearConstraint(ctx, vc.c.Motion, vc.c.Gripper.Name(), goToPose, "touch-pickup")
@@ -721,7 +797,13 @@ func (vc *VinoCart) Touch(ctx context.Context) error {
 	return vc.GrabCup(ctx)
 }
 
-func (vc *VinoCart) handoffCupBottleToCupArm(ctx context.Context, worldState *referenceframe.WorldState, approaches []*referenceframe.PoseInFrame, choices []*spatialmath.OrientationVectorDegrees, obj *viz.Object) error {
+func (vc *VinoCart) handoffCupBottleToCupArm(
+	ctx context.Context,
+	approaches []*referenceframe.PoseInFrame,
+	choices []*spatialmath.OrientationVectorDegrees,
+	target *cupTarget,
+	worldState *referenceframe.WorldState,
+) error {
 	for idx, goToPose := range approaches {
 		vc.logger.Infof("trying to move (2) to %v", goToPose.Pose())
 
@@ -741,7 +823,7 @@ func (vc *VinoCart) handoffCupBottleToCupArm(ctx context.Context, worldState *re
 
 		// we found a path!
 
-		goToPose = vc.getApproachPoint(obj, gripperToCupCenterHack, choices[idx])
+		goToPose = vc.getApproachPoint(target.Center, gripperToCupCenterHack, choices[idx])
 		vc.logger.Infof("going to move (2) to %v", goToPose)
 
 		err = moveWithLinearConstraint(ctx, vc.c.Motion, vc.c.BottleGripper.Name(), goToPose, "handoff-pickup")
@@ -758,7 +840,7 @@ func (vc *VinoCart) handoffCupBottleToCupArm(ctx context.Context, worldState *re
 		}
 
 		// move to known spot
-		goToPose = vc.getApproachPoint(obj, 150, choices[idx])
+		goToPose = vc.getApproachPoint(target.Center, 150, choices[idx])
 		err = moveWithLinearConstraint(ctx, vc.c.Motion, vc.c.BottleGripper.Name(), goToPose, "handoff-lift")
 		if err != nil {
 			return err
@@ -771,7 +853,7 @@ func (vc *VinoCart) handoffCupBottleToCupArm(ctx context.Context, worldState *re
 		}
 
 		// backup
-		goToPose = vc.getApproachPoint(obj, 250, choices[idx])
+		goToPose = vc.getApproachPoint(target.Center, 250, choices[idx])
 		err = moveWithLinearConstraint(ctx, vc.c.Motion, vc.c.BottleGripper.Name(), goToPose, "handoff-backup")
 		if err != nil {
 			return err
@@ -782,10 +864,9 @@ func (vc *VinoCart) handoffCupBottleToCupArm(ctx context.Context, worldState *re
 	return fmt.Errorf("no path for handoff")
 }
 
-func (vc *VinoCart) getApproachPoint(obj *viz.Object, deltaLinear float64, o *spatialmath.OrientationVectorDegrees) *referenceframe.PoseInFrame {
-	md := obj.MetaData()
-	c := md.Center()
-
+// getApproachPoint is deltaLinear mm back from the cup center c along o, at
+// cup grip height.
+func (vc *VinoCart) getApproachPoint(c r3.Vector, deltaLinear float64, o *spatialmath.OrientationVectorDegrees) *referenceframe.PoseInFrame {
 	p := touch.GetApproachPoint(c, deltaLinear, o)
 	p.Z = vc.conf.CupHeight - vc.conf.cupGripHeightOffset()
 
@@ -1036,6 +1117,7 @@ func (vc *VinoCart) PourMax(ctx context.Context) error {
 }
 
 func (vc *VinoCart) pour(ctx context.Context, simulateNoVision bool) error {
+	vc.setPourProgress(0, false)
 	vc.setStatus("pouring")
 
 	isHoldingCup, err := vc.c.Gripper.IsHoldingSomething(ctx, nil)
@@ -1179,6 +1261,7 @@ func (vc *VinoCart) pour(ctx context.Context, simulateNoVision bool) error {
 		vc.logger.Info("*** using glass fullness ml model ***")
 	} else {
 		vc.logger.Info("*** using image delta logic ***")
+		vc.setPourProgress(0, true)
 	}
 	var pd *pourDetector
 
@@ -1280,6 +1363,7 @@ func (vc *VinoCart) pour(ctx context.Context, simulateNoVision bool) error {
 			}
 			if isGoodPour && visionFired.CompareAndSwap(false, true) {
 				vc.logger.Infof(" **** good pour detected *** ")
+				vc.setPourProgress(100, true)
 				// Keep pouring briefly so the cup finishes filling.
 				time.AfterFunc(pourGraceAfterDetect, func() {
 					requestStop("vision grace")
@@ -1292,8 +1376,12 @@ func (vc *VinoCart) pour(ctx context.Context, simulateNoVision bool) error {
 				delta, _ := pd.differentDebug(img)
 				deltaMax := vc.conf.glassPourMotionThreshold()
 				vc.logger.Infof("fn: %v delta: %0.2f (%f)", fn, delta, deltaMax)
+				if !visionFired.Load() && deltaMax > 0 {
+					vc.setPourProgress(100*delta/deltaMax, true)
+				}
 				if delta >= deltaMax && visionFired.CompareAndSwap(false, true) {
 					vc.logger.Infof(" **** motion detected *** ")
+					vc.setPourProgress(100, true)
 					// Keep pouring briefly so the cup finishes filling.
 					time.AfterFunc(pourGraceAfterDetect, func() {
 						requestStop("vision grace")
@@ -1558,12 +1646,16 @@ func moveWithLinearConstraint(ctx context.Context, m motion.Service, n resource.
 	return err
 }
 
-// FindCups reads the SAM2 merged cup cloud for pickup.
+// FindCups reads one sample of the SAM3 merged cup cloud. Pickup uses
+// LocateCup, which takes several samples.
 // Dim validation is logged (and labeled on the cup-detection service for the UI)
 // but does not gate pickup: a tuned/partial cloud should still be graspable.
 func (vc *VinoCart) FindCups(ctx context.Context) ([]*viz.Object, error) {
 	cloud, err := vc.c.CroppedCupCamera.NextPointCloud(ctx, nil)
 	if err != nil {
+		if isNoCupError(err) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	if cloud == nil || cloud.Size() == 0 {
@@ -1576,7 +1668,10 @@ func (vc *VinoCart) FindCups(ctx context.Context) ([]*viz.Object, error) {
 	// Log dimensions against cart cup height/width (same AnalyzeObject as UI).
 	analysis := AnalyzeObject(obj, vc.conf.CupHeight, vc.conf.cupWidth(), 25)
 	if vc.logger != nil {
-		vc.logger.Infof("FindCups height: %0.2f delta: %0.2f (%v) width: %0.2f delta: %0.2f (%v) valid=%v",
+		md := obj.MetaData()
+		c := md.Center()
+		vc.logger.Infof("FindCups center: (%0.1f, %0.1f, %0.1f) height: %0.2f delta: %0.2f (%v) width: %0.2f delta: %0.2f (%v) valid=%v",
+			c.X, c.Y, c.Z,
 			analysis.Height, analysis.HeightDelta, analysis.HeightPass,
 			analysis.Width, analysis.WidthDelta, analysis.WidthPass, analysis.Valid)
 	}

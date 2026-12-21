@@ -33,6 +33,37 @@ The following attributes must be specified:
 | `delta_y_neg`              | float64 | **Required** | A skew parameter used to adjust the postions of cups when translating from pixel space into the world. |
 | `cpu_threads`              | int     | Optional     | Number of threads to use for motion planning. Half the availible threads will be used if unsupplied.
 
+## Cup pickup sampling and loop mode
+
+Before every pickup the cart samples the SAM3 merged-cup camera several times instead of trusting a single frame:
+
+1. It takes `pickup_samples` samples (default 5), `pickup_sample_interval_ms` apart (default 100).
+2. If every sample sees the glass and every sample's center is within `pickup_max_deviation_mm` (default 10) of the median in X/Y, it picks up at the median.
+3. Otherwise it takes the same number of samples again, drops the samples that are more than `pickup_max_deviation_mm` from the median, and picks up at the median of the rest, as long as at least 70% of all samples agree.
+4. If half or more of the samples see no glass, there is no glass. If the samples still don't agree, it does not pick up (`cup position unstable`).
+
+Each sample's cloud is first split by its footprint on the table. Stray specks are dropped, and if exactly one glass-sized object is left, the sample is that object alone. If most samples hold two or more glass-sized objects, the cart does not pick (one may already be poured).
+
+When an attempt fails after sampling has started (two glasses, a hand in view, only part of the glass visible, readings that disagree, or the glass moving between checks), the status stays `sampling` with `sample` back at 0 and a `sample_error` message for the guest. The kiosk keeps the progress view up and shows that message under the ring until the next attempt starts or the glass is taken away.
+
+A sample is not used for the position when it is wider than `pickup_max_width_mm` (default 1.65 × `cup_width`: a glass plus something else, such as a hand placing it, or the depth cloud still settling right after the glass is set down) or shorter than `pickup_min_height_mm` (default 0.75 × `cup_height`: only part of the glass, whose center is off). Either still counts as "something is there", so it never makes the spot look empty. The samples that agree on position must also agree on height and width within `pickup_max_shape_deviation_mm` (default 20).
+
+On the pickup path, once the samples agree, one more batch must find the glass within `pickup_max_deviation_mm` of the same place before the arm moves, and that batch's position is used. This catches a glass that was just set down. It costs one batch (about 3 seconds); set `pickup_no_confirm: true` to skip it.
+
+Only X/Y is used for the pickup point; the grip height comes from `cup_height` and `cup_grip_height_offset`. The obstacle the arm plans around is a `cup_width` × `cup_width` × `cup_height` box at that point, sized from the config rather than the camera cloud.
+
+**Loop mode** picks up the glass as soon as the samples agree on one, with no button press: it pours, puts the glass back, waits for it to be taken away, and starts watching again. The glass counts as taken away only after two looks in a row find nothing, so a filled glass that drops out of the segmentation for a moment is not poured into again. If picking up, pouring or putting back fails, loop mode turns itself off (status goes to `manual mode` and `loop_error` says why); check the cart and turn it back on. Turn it on with `"loop": true` in the config, or at runtime with DoCommand:
+
+| Command | Effect |
+| --- | --- |
+| `{"loop": true}` | Start loop mode. |
+| `{"loop": false}` | Stop loop mode once it is idle; a glass already picked up is still poured and put back. |
+| `{"stop": true}` | Stop both arms and turn loop mode off. |
+| `{"status": true}` | Returns `status`, `loop`, and `loop_error` if loop mode last stopped on a failure. |
+| `{"locate-cup": true}` | Sample the cup without moving and return the pickup point, sample counts and spread. Useful for tuning `pickup_max_deviation_mm`. |
+
+While loop mode is running, every other command is refused.
+
 ## Wine cart kiosk setup
 
 When this module is first installed or updated on a machine, Viam runs `first_run.sh` once per unpacked module directory. A hot reload unpacks a new directory, so the script runs again. It does not restart `systemd-logind` or an already-running GDM; restarting logind kills the graphical session. On Linux the script:

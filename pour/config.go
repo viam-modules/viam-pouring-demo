@@ -2,6 +2,7 @@ package pour
 
 import (
 	"fmt"
+	"time"
 
 	"go.viam.com/rdk/components/arm"
 	"go.viam.com/rdk/components/camera"
@@ -54,8 +55,8 @@ type Config struct {
 	GlassPourCam             string  `json:"glass_pour_cam"`
 	GlassPourMotionThreshold float64 `json:"glass_pour_motion_threshold"`
 
-	// CroppedCupCamera is the SAM2 merged-cup camera. FindCups still validates
-	// returned clouds against cup_height/cup_width (and good_delta tolerance).
+	// CroppedCupCamera is the SAM3 merged-cup camera. FindCups logs returned
+	// clouds against cup_height/cup_width but does not gate on them.
 	CroppedCupCamera string `json:"cropped_cup_camera"`
 
 	Positions map[string]ConfigStatePostions
@@ -77,7 +78,36 @@ type Config struct {
 	PourGlassFindService string `json:"pour_glass_find_service"`
 	GlassFullnessService string `json:"glass_fullness_service"`
 
-	Loop                    bool `json:"loop"`
+	// Loop starts the cart running on its own: it watches the cup camera and,
+	// once the samples agree on a glass, picks it up, pours and puts it back
+	// with no button press. It can also be toggled with the "loop" command.
+	Loop bool `json:"loop"`
+
+	// PickupSamples is how many cup-camera samples are taken before a pickup
+	// (default 5). If they disagree, the same number again is taken.
+	PickupSamples int `json:"pickup_samples"`
+	// PickupMaxDeviationMM is how far (XY, mm) a sample may sit from the median
+	// pickup point and still count as agreeing (default 10).
+	PickupMaxDeviationMM float64 `json:"pickup_max_deviation_mm"`
+	// PickupMaxWidthMM is the widest cup cloud (mean of X and Y extents, mm)
+	// still taken as a glass alone (default 1.65 x cup_width). Wider samples
+	// (a hand, or depth still settling after the glass is set down) are not
+	// used for the pickup point.
+	PickupMaxWidthMM float64 `json:"pickup_max_width_mm"`
+	// PickupMinHeightMM is the shortest cup cloud still taken as the whole
+	// glass (default 0.75 x cup_height). Shorter samples are part of the glass
+	// and their center is off, so they are not used for the pickup point.
+	PickupMinHeightMM float64 `json:"pickup_min_height_mm"`
+	// PickupMaxShapeDeviationMM is how far (mm) an agreeing sample's height and
+	// width may each be from the agreeing samples' medians (default 20).
+	PickupMaxShapeDeviationMM float64 `json:"pickup_max_shape_deviation_mm"`
+	// PickupNoConfirm skips the confirming batch: by default, once the samples
+	// agree, one more batch must find the glass in the same place before the
+	// arm moves, so a glass that was just set down has settled.
+	PickupNoConfirm bool `json:"pickup_no_confirm"`
+	// PickupSampleIntervalMS is the pause between samples (default 100).
+	PickupSampleIntervalMS int `json:"pickup_sample_interval_ms"`
+
 	UseGlassFullnessMLModel bool `json:"use_glass_fullness_model"`
 }
 
@@ -148,6 +178,57 @@ func (c *Config) cupWidth() float64 {
 		return c.CupWidth
 	}
 	return c.CupHeight * .6
+}
+
+func (c *Config) pickupSamples() int {
+	if c.PickupSamples > 0 {
+		return c.PickupSamples
+	}
+	return defaultPickupSamples
+}
+
+func (c *Config) pickupMaxDeviationMM() float64 {
+	if c.PickupMaxDeviationMM > 0 {
+		return c.PickupMaxDeviationMM
+	}
+	return defaultPickupMaxDeviationMM
+}
+
+func (c *Config) pickupMaxWidthMM() float64 {
+	if c.PickupMaxWidthMM > 0 {
+		return c.PickupMaxWidthMM
+	}
+	return defaultPickupMaxWidthFactor * c.cupWidth()
+}
+
+func (c *Config) pickupMinHeightMM() float64 {
+	if c.PickupMinHeightMM > 0 {
+		return c.PickupMinHeightMM
+	}
+	return defaultPickupMinHeightFactor * c.CupHeight
+}
+
+func (c *Config) pickupMaxShapeDeviationMM() float64 {
+	if c.PickupMaxShapeDeviationMM > 0 {
+		return c.PickupMaxShapeDeviationMM
+	}
+	return defaultPickupMaxShapeDeviationMM
+}
+
+func (c *Config) pickupLimits() cupLimits {
+	return cupLimits{
+		MaxDeviation:      c.pickupMaxDeviationMM(),
+		MaxWidth:          c.pickupMaxWidthMM(),
+		MinHeight:         c.pickupMinHeightMM(),
+		MaxShapeDeviation: c.pickupMaxShapeDeviationMM(),
+	}
+}
+
+func (c *Config) pickupSampleInterval() time.Duration {
+	if c.PickupSampleIntervalMS > 0 {
+		return time.Duration(c.PickupSampleIntervalMS) * time.Millisecond
+	}
+	return defaultPickupSampleIntervalMS * time.Millisecond
 }
 
 func (c *Config) glassPourMotionThreshold() float64 {
