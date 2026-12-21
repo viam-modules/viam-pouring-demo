@@ -28,3 +28,23 @@ export interface CupDetectionMetrics {
   widthPass: boolean;
   toleranceMm: number;
 }
+
+/** One option from the cart's `fridge.beverages` status. */
+export interface BeverageOption {
+  id: string;
+  name: string;
+  kind: string;
+  in_fridge: number;
+  staged: boolean;
+  available: boolean;
+}
+
+/** The `fridge` object in the cart's status DoCommand response. */
+export interface FridgeStatus {
+  beverages: BeverageOption[];
+  staged: string;
+  desired: string;
+  action: string;
+  fault: string;
+  staged_seconds_left?: number;
+}

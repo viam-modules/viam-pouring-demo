@@ -6,11 +6,14 @@ import (
 	"go.viam.com/rdk/components/arm"
 	"go.viam.com/rdk/components/camera"
 	"go.viam.com/rdk/components/gripper"
+	"go.viam.com/rdk/components/posetracker"
 	toggleswitch "go.viam.com/rdk/components/switch"
 	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/robot/framesystem"
 	"go.viam.com/rdk/services/motion"
 	"go.viam.com/rdk/services/vision"
+
+	"github.com/viam-modules/viam-pouring-demo/pour/fridge"
 )
 
 type ConfigStatePostions map[string][][]string
@@ -79,6 +82,24 @@ type Config struct {
 
 	Loop                    bool `json:"loop"`
 	UseGlassFullnessMLModel bool `json:"use_glass_fullness_model"`
+
+	// Fridge, when set, keeps bottles in the refrigerated rack behind the
+	// cart and swaps the staged bottle on demand. See README.
+	Fridge *fridge.Config `json:"fridge,omitempty"`
+}
+
+func (cfg *Config) fridgeArmName() string {
+	if cfg.Fridge != nil && cfg.Fridge.Arm != "" {
+		return cfg.Fridge.Arm
+	}
+	return cfg.ArmName
+}
+
+func (cfg *Config) fridgeGripperName() string {
+	if cfg.Fridge != nil && cfg.Fridge.Gripper != "" {
+		return cfg.Fridge.Gripper
+	}
+	return cfg.GripperName
 }
 
 func (cfg *Config) Validate(path string) ([]string, []string, error) {
@@ -140,6 +161,19 @@ func (cfg *Config) Validate(path string) ([]string, []string, error) {
 		deps = append(deps, cfg.GlassPourCam)
 	}
 
+	if cfg.Fridge != nil {
+		if err := cfg.Fridge.Validate(cfg.BottleHeight); err != nil {
+			return nil, nil, err
+		}
+		if cfg.Fridge.Arm != "" {
+			deps = append(deps, cfg.Fridge.Arm)
+		}
+		if cfg.Fridge.Gripper != "" {
+			deps = append(deps, cfg.Fridge.Gripper)
+		}
+		deps = append(deps, cfg.Fridge.TagTracker)
+	}
+
 	return deps, optionals, nil
 }
 
@@ -186,6 +220,11 @@ type Pour1Components struct {
 	PickQualityService   vision.Service
 	PourGlassFindService vision.Service
 	GlassFullnessService vision.Service
+
+	// Set when the fridge is configured; default to Arm / Gripper.
+	FridgeArm        arm.Arm
+	FridgeGripper    gripper.Gripper
+	FridgeTagTracker posetracker.PoseTracker
 }
 
 func Pour1ComponentsFromDependencies(config *Config, deps resource.Dependencies) (*Pour1Components, error) {
@@ -252,6 +291,21 @@ func Pour1ComponentsFromDependencies(config *Config, deps resource.Dependencies)
 
 	if config.BottleArm != "" {
 		c.BottleArm, err = arm.FromProvider(deps, config.BottleArm)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if config.Fridge != nil {
+		c.FridgeArm, err = arm.FromProvider(deps, config.fridgeArmName())
+		if err != nil {
+			return nil, err
+		}
+		c.FridgeGripper, err = gripper.FromProvider(deps, config.fridgeGripperName())
+		if err != nil {
+			return nil, err
+		}
+		c.FridgeTagTracker, err = posetracker.FromProvider(deps, config.Fridge.TagTracker)
 		if err != nil {
 			return nil, err
 		}

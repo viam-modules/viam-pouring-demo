@@ -39,6 +39,8 @@ import (
 
 	"github.com/erh/vmodutils"
 	"github.com/erh/vmodutils/touch"
+
+	"github.com/viam-modules/viam-pouring-demo/pour/fridge"
 )
 
 //go:embed vinoweb/dist
@@ -111,6 +113,7 @@ func NewVinoCart(ctx context.Context, conf *Config, c *Pour1Components, client r
 		robotClient: client,
 		viamClient:  viamClient,
 		logger:      logger,
+		motionLock:  make(chan struct{}, 1),
 		pourInspector: &pourInsepctor{
 			c.GlassFullnessService,
 			viamClient.DataClient(),
@@ -119,12 +122,7 @@ func NewVinoCart(ctx context.Context, conf *Config, c *Pour1Components, client r
 		},
 	}
 
-	vc.bottleTop = referenceframe.NewLinkInFrame(
-		vc.conf.BottleGripper,
-		spatialmath.NewPose(r3.Vector{X: vc.conf.BottleHeight - 70, Y: -7, Z: 0}, &spatialmath.OrientationVectorDegrees{OX: 1}),
-		bottleName,
-		nil,
-	)
+	vc.setBottleHeight(vc.conf.BottleHeight)
 
 	vc.cupTop = referenceframe.NewLinkInFrame(
 		vc.conf.GripperName,
@@ -137,7 +135,9 @@ func NewVinoCart(ctx context.Context, conf *Config, c *Pour1Components, client r
 		nil,
 	)
 
-	vc.pourExtraFrames = []*referenceframe.LinkInFrame{vc.bottleTop}
+	if err := vc.initFridge(); err != nil {
+		return nil, err
+	}
 
 	if conf.Loop {
 		vc.status = "starting"
@@ -196,6 +196,35 @@ type VinoCart struct {
 	cancelPour    context.CancelFunc
 
 	server *http.Server
+
+	// motionLock (capacity 1) serializes everything that moves the arms.
+	motionLock chan struct{}
+
+	fridge       *fridge.Manager
+	fridgeRobot  *fridgeRobot
+	fridgeCancel context.CancelFunc
+	fridgeWG     sync.WaitGroup
+
+	// Contexts of running sequences, cancelled by the stop command.
+	stopMu      sync.Mutex
+	stopSeq     int
+	stopCancels map[int]stopEntry
+
+	// A guest's selection is waiting to be poured (pour_after_select).
+	pourPending atomic.Bool
+	pourKick    chan struct{}
+}
+
+// setBottleHeight places the bottle-top frame for a bottle of the given
+// height in the bottle gripper.
+func (vc *VinoCart) setBottleHeight(h float64) {
+	vc.bottleTop = referenceframe.NewLinkInFrame(
+		vc.conf.BottleGripper,
+		spatialmath.NewPose(r3.Vector{X: h - 70, Y: -7, Z: 0}, &spatialmath.OrientationVectorDegrees{OX: 1}),
+		bottleName,
+		nil,
+	)
+	vc.pourExtraFrames = []*referenceframe.LinkInFrame{vc.bottleTop}
 }
 
 func (vc *VinoCart) Name() resource.Name {
@@ -207,6 +236,10 @@ func (vc *VinoCart) Close(ctx context.Context) error {
 		vc.loopCancel()
 		vc.loopWaitGroup.Wait()
 	}
+	if vc.fridgeCancel != nil {
+		vc.fridgeCancel()
+		vc.fridgeWG.Wait()
+	}
 
 	var viamClientErr error
 	if vc.viamClient != nil {
@@ -216,17 +249,40 @@ func (vc *VinoCart) Close(ctx context.Context) error {
 	return multierr.Combine(vc.robotClient.Close(ctx), vc.server.Close(), viamClientErr)
 }
 
+func (vc *VinoCart) statusMap() map[string]interface{} {
+	m := map[string]interface{}{"status": vc.getStatus()}
+	if vc.fridge != nil {
+		m["fridge"] = vc.fridge.Status()
+	}
+	return m
+}
+
 func (vc *VinoCart) Status(ctx context.Context) (map[string]interface{}, error) {
-	return map[string]interface{}{"status": vc.getStatus()}, nil
+	return vc.statusMap(), nil
 }
 
 func (vc *VinoCart) DoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {
 	if cmd["status"] == true {
-		return map[string]interface{}{"status": vc.getStatus()}, nil
+		return vc.statusMap(), nil
 	}
 
 	if cmd["stop"] == true {
-		return nil, multierr.Combine(vc.c.Arm.Stop(ctx, nil), vc.c.BottleArm.Stop(ctx, nil))
+		// End any fridge sequence first, so it doesn't go on to its next
+		// move once the arm stops.
+		stopped := vc.stopFridgeSequences()
+		errs := []error{vc.c.Arm.Stop(ctx, nil), vc.c.BottleArm.Stop(ctx, nil)}
+		if vc.c.FridgeArm != nil && vc.c.FridgeArm.Name() != vc.c.Arm.Name() && vc.c.FridgeArm.Name() != vc.c.BottleArm.Name() {
+			errs = append(errs, vc.c.FridgeArm.Stop(ctx, nil))
+		}
+		if stopped && vc.fridge != nil {
+			errs = append(errs, vc.fridge.Halt("stopped by the stop command; check the bottles, then fridge-retry to finish the move or fridge-set and fridge-clear-fault"))
+		}
+		return nil, multierr.Combine(errs...)
+	}
+
+	// Guests choose drinks from the kiosk in loop mode too.
+	if res, handled, err := vc.fridgeDoCommand(ctx, cmd); handled {
+		return res, err
 	}
 
 	if vc.loopCancel != nil {
@@ -238,31 +294,31 @@ func (vc *VinoCart) DoCommand(ctx context.Context, cmd map[string]interface{}) (
 	}()
 
 	if cmd["reset"] == true {
-		return nil, vc.Reset(ctx)
+		return nil, vc.withMotion(ctx, func() error { return vc.Reset(ctx) })
 	}
 
 	if cmd["touch"] == true {
-		return nil, vc.Touch(ctx)
+		return nil, vc.withMotion(ctx, func() error { return vc.Touch(ctx) })
 	}
 
 	if cmd["pour-prep"] == true {
-		return nil, vc.PourPrep(ctx)
+		return nil, vc.withMotion(ctx, func() error { return vc.PourPrep(ctx) })
 	}
 
 	if cmd["pour"] == true {
-		return nil, vc.Pour(ctx)
+		return nil, vc.withMotion(ctx, func() error { return vc.Pour(ctx) })
 	}
 
 	if cmd["pour-max"] == true {
-		return nil, vc.PourMax(ctx)
+		return nil, vc.withMotion(ctx, func() error { return vc.PourMax(ctx) })
 	}
 
 	if cmd["put-back"] == true {
-		return nil, vc.PutBack(ctx)
+		return nil, vc.withMotion(ctx, func() error { return vc.PutBack(ctx) })
 	}
 
 	if cmd["demo"] == true {
-		return nil, vc.FullDemo(ctx)
+		return nil, vc.withMotion(ctx, func() error { return vc.FullDemo(ctx) })
 	}
 	if cmd["test_position"] != nil {
 		positionCmd, ok := cmd["test_position"].(map[string]interface{})
@@ -280,7 +336,7 @@ func (vc *VinoCart) DoCommand(ctx context.Context, cmd map[string]interface{}) (
 			return nil, fmt.Errorf("test_position.step must be a string")
 		}
 
-		return nil, vc.doAll(ctx, stage, step, 50)
+		return nil, vc.withMotion(ctx, func() error { return vc.doAll(ctx, stage, step, 50) })
 	}
 
 	if cmd["under-pour"] == true {
@@ -309,6 +365,10 @@ func (vc *VinoCart) run(ctx context.Context) {
 		err := vc.WaitForCupAndGo(ctx)
 		if err != nil {
 			vc.logger.Errorf("go error in run: %v", err)
+			if errors.Is(err, errFridgeBlocked) {
+				// Waiting on an operator; don't spin.
+				sleepCtx(ctx, 5*time.Second)
+			}
 		}
 	}
 }
@@ -328,7 +388,7 @@ func (vc *VinoCart) setStatus(s string) {
 
 func (vc *VinoCart) WaitForCupAndGo(ctx context.Context) error {
 	for {
-		err := vc.FullDemo(ctx)
+		err := vc.withMotion(ctx, func() error { return vc.FullDemo(ctx) })
 		if err == nil {
 			break
 		}
@@ -359,7 +419,19 @@ func (vc *VinoCart) WaitForCupAndGo(ctx context.Context) error {
 	}
 }
 
+// FullDemo runs one pour. Call it with the motion lock held.
 func (vc *VinoCart) FullDemo(ctx context.Context) error {
+	if vc.fridge != nil {
+		if err := vc.fridgeBeforeDemo(ctx); err != nil {
+			return err
+		}
+		// Take the staged bottle's stopper off first, while the left arm is
+		// still free and near the stage, before going to watch for the glass.
+		if err := vc.fridge.Uncork(ctx, vc.fridgeRobot); err != nil {
+			return err
+		}
+	}
+
 	err := vc.Touch(ctx)
 	if err != nil {
 		return err
@@ -372,10 +444,25 @@ func (vc *VinoCart) FullDemo(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return vc.PutBack(ctx)
+	err = vc.PutBack(ctx)
+	if err != nil {
+		return err
+	}
+	if vc.fridge != nil {
+		// The bottle is back at the stage: restart its 15 minutes.
+		return vc.fridge.MarkServed()
+	}
+	return nil
 }
 
 func (vc *VinoCart) Reset(ctx context.Context) error {
+	if vc.fridge != nil {
+		// A fridge move left a bottle in the cup gripper; Reset would set it
+		// down where the cup goes.
+		if t := vc.fridge.Snapshot().Transit; t != nil {
+			return fmt.Errorf("fridge move of %q from %q to %q was interrupted; recover it first (fridge-step), or fix the state with fridge-set and fridge-clear-fault", t.Beverage, t.From, t.To)
+		}
+	}
 	defer func() {
 		if err := cleanupImages(dirnameForPour(vc.latestPour)); err != nil {
 			vc.logger.Errorf("failed to cleanup images: %v\n", err)
@@ -640,6 +727,14 @@ func (vc *VinoCart) Touch(ctx context.Context) error {
 	obj.Geometry.SetLabel("cup")
 	obstacles = append(obstacles, referenceframe.NewGeometriesInFrame("world", []spatialmath.Geometry{obj.Geometry}))
 	vc.logger.Infof("add cup as obstacle %v", obj.Geometry)
+
+	// The staged bottle (if one is staged) and the fridge bottles, from the
+	// same scene the fridge-scene world state store shows.
+	fridgeObstacles, err := vc.fridgeSceneObstacles()
+	if err != nil {
+		return err
+	}
+	obstacles = append(obstacles, fridgeObstacles...)
 
 	worldState, err := referenceframe.NewWorldState(obstacles, nil)
 	if err != nil {
@@ -1037,6 +1132,7 @@ func (vc *VinoCart) PourMax(ctx context.Context) error {
 
 func (vc *VinoCart) pour(ctx context.Context, simulateNoVision bool) error {
 	vc.setStatus("pouring")
+	vc.useStagedBottleHeight()
 
 	isHoldingCup, err := vc.c.Gripper.IsHoldingSomething(ctx, nil)
 	if err != nil {
